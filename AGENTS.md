@@ -18,6 +18,7 @@ cloudlift runs a compute-heavy command on a short-lived AWS spot machine as if i
 - **Tag, shutdown behaviour "terminate" and watchdog are part of the launch request.** Never add them in a later call.
 - **Only touch cloudlift's own machines.** Cleanup terminates only machines with the `cloudlift` tag that are past their deadline.
 - **No AWS access on the machine.** No IAM role, and never send cloudlift's own AWS credentials. What the user passes explicitly is allowed.
+- **Git credentials are for the clone only.** Never write them to the machine's disk, and never let the job see them.
 - **Jobs stay isolated.** Incoming traffic is only SSH from the laptop's IP. Never use the account's default network.
 - **Secrets stay secret.** Never print `--env` values. Keep the job's SSH key in memory only.
 - **Local files are safe.** Never delete them, and never overwrite one the user edited during the run.

@@ -46,7 +46,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 | `--instance <type>` | none | Exact instance type. Cannot be combined with `--vcpu`, `--memory` or `--arch`. |
 | `--disk <GB>` | 50 | Disk size. |
 | `--image <image>` | `ubuntu:latest` | Any Linux Docker image. |
-| `--timeout <duration>` | `30m` | Time limit for the command only, not for startup or transfer. |
+| `--timeout <duration>` | `30m` | Time limit from launch: covers startup, upload and the command. See [Timeout and exit codes](#timeout-and-exit-codes). |
 | `--workdir <path>` | current folder | Folder to sync and run in. |
 | `--env VAR=VALUE`, `--env VAR` | none | Environment variable for the job. Repeatable. |
 | `--upload <pattern>` | none | Adds gitignored files to the upload. Repeatable. |
@@ -69,6 +69,24 @@ There is one accepted gap in the first requirement, described under [No machine 
 
 Startup is a guess so far: about one minute until the command starts, up to two with large images (unverified).
 
+### Timeout and exit codes
+
+One timeout covers everything from launch to the end of the command. This makes the deadline known at launch, so it never has to be extended:
+
+```
+deadline = launch + timeout + 10 minutes
+```
+
+The 10 minutes are a fixed allowance for fetching results. Without it, a job that hits the timeout would have no time left to return anything.
+
+| End of the job | Results | Exit code |
+| --- | --- | --- |
+| Command finishes | fetched | the command's own |
+| Timeout | partial results fetched | 124, as with the `timeout` command |
+| Ctrl-C | not fetched, the machine is deleted right away | 130 |
+
+Accepted downsides: a slow upload leaves less time for the command, and results that take longer than the allowance are lost.
+
 ### Regions and machine types
 
 The allowed regions are eu-north-1, eu-south-2, eu-west-3 and eu-south-1. In a third-party price snapshot they were the cheapest worldwide for x86, and they keep code in the EU.
@@ -77,7 +95,7 @@ Burstable and "flex" types are excluded because they can be throttled, which is 
 
 ### Spot interruption
 
-- **First interruption, within the first hour:** cloudlift restarts the job once from scratch, on the cheapest available option and with a fresh timeout. AWS doesn't charge for the instance time in this case.
+- **First interruption, within the first hour:** cloudlift restarts the job once from scratch, on the cheapest available option and with a fresh timeout and deadline. AWS doesn't charge for the instance time in this case.
 - **Second interruption, or one after the first hour:** the job is reported as interrupted. Before that, cloudlift tries to fetch partial results during the two-minute notice.
 
 ## File sync
@@ -86,13 +104,23 @@ The sync happens on the machine, in `/work`. That folder is bind-mounted into th
 
 ### Upload
 
-- **Public repo:** the machine clones from the remote, which saves uploading what is already public. cloudlift then recreates the local repo faithfully, because jobs may need real history:
+- **Repo with a remote, public or private:** the machine clones from the remote, which saves uploading what is already there. cloudlift then recreates the local repo faithfully, because jobs may need real history:
   - full history
   - unpushed commits as real commits, for example through a git bundle
   - uncommitted changes and untracked files on top
   - deletions applied
-- **Private repo, or no repo:** cloudlift uploads the folder without gitignored files. How much git history a private repo gets is [not decided](#open-questions).
+- **Clone not possible:** if the clone fails, for example because the git server is only reachable through a VPN, or the repo has no remote, cloudlift uploads the repo with its full history from the laptop. The rest works the same way.
+- **No repo:** cloudlift uploads the folder without gitignored files.
 - **AWS keys in files:** if a file that would be uploaded automatically contains an AWS key, cloudlift stops and names the file. Naming it with `--upload` counts as confirmation. (proposed)
+
+### Git credentials for private repos
+
+The machine uses the user's local git credentials for the clone only. The clone finishes before the job starts, so the job never sees them.
+
+- **SSH remotes:** cloudlift forwards the local SSH agent during the clone. The key never leaves the laptop.
+- **HTTPS remotes:** cloudlift asks the local git for the token and passes it to the clone through the SSH connection. It is kept in memory and never written to the machine's disk.
+
+Remaining risk: an HTTPS token, which often covers all of the user's repos, is briefly on the machine.
 
 ### Results
 
@@ -113,7 +141,7 @@ Three layers make sure that machines disappear:
    - It starts in `bootcmd`, cloud-init's earliest step, so it needs nothing from the laptop.
    - It starts at 10 minutes. Once connected, cloudlift resets it to 5 minutes, every minute.
    - If the resets stop because the laptop crashed, sleeps or is offline, the machine shuts down.
-   - After a short dropout, cloudlift reconnects and the job continues.
+   - After a short dropout, cloudlift reconnects and the job continues, also when the laptop's [IP address changed](#change-of-ip-address).
 3. **The next run.** The next `cloudlift run` removes machines past their deadline. This is only needed when the machine is frozen or its watchdog was stopped, **and** the laptop failed too.
 
 Two parts of the watchdog need proof before anyone relies on them:
@@ -144,10 +172,23 @@ Two measures make failures less likely:
 | The metadata service is blocked for the job's container | The job has no need for it. |
 | An own isolated network per region instead of the account's default network | Jobs are separated from other resources in the account. It is created automatically on first use, so no setup command is needed. |
 | Firewall allows only incoming SSH from the laptop's current IP | Jobs can't reach each other on private or public addresses. |
+| Own firewall rules per job | Parallel runs don't affect each other when a rule changes. |
 | One-time SSH key per job, kept in memory only | No key remains on the laptop's disk or works for another job. |
+| Git credentials are used only for the clone, before the job starts | The job can't read them. See [Git credentials](#git-credentials-for-private-repos). |
 | Host key of the machine generated per job | cloudlift can verify that it is connected to the right machine. |
 
 Outgoing internet access is allowed. The machine needs a public IPv4 address, because github.com and ghcr.io had no IPv6 address when checked.
+
+### Change of IP address
+
+The laptop's IP address can change during a job, for example when it switches to another Wi-Fi. The firewall belongs to AWS and not to the machine, so cloudlift can update it through the AWS API from any address:
+
+1. The SSH connection drops. The job keeps running on the machine.
+2. cloudlift looks up its new public IP address.
+3. It replaces the old address in the job's firewall rule.
+4. It reconnects.
+
+This has to happen before the watchdog's countdown of up to 5 minutes runs out.
 
 ### Docker access
 
@@ -187,16 +228,7 @@ Boot one VM and prove that its watchdog shuts it down. Cleanup tests come first,
 
 ## Open questions
 
-Not decided yet:
-
-1. How much git history should a private repo get on the machine?
-2. Which exact AWS machine image is used?
-
-Gaps found while writing this document:
-
-3. **How is the deadline in the tag calculated?** `--timeout` excludes startup and transfer, but the tag is set at launch. If the deadline is too tight, another `cloudlift run` could terminate a machine that is still working. It needs a generous margin, or cloudlift has to extend it during the run.
-4. **What happens when the laptop's IP address changes during a job?** The firewall allows only the IP from the start, so reconnecting would fail unless cloudlift updates the rule.
-5. **What does the user get after a timeout or Ctrl-C?** It is not defined whether partial results are fetched, or which exit code is returned.
+- Which exact AWS machine image is used?
 
 ## Not in v1
 
