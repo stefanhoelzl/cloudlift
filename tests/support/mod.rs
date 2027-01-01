@@ -2,6 +2,7 @@
 //! wants them, and this helper fills the gaps and causes the failures.
 #![allow(dead_code)] // Not every test file uses everything.
 
+pub mod git_server;
 pub mod vm;
 
 use bytes::Bytes;
@@ -54,6 +55,8 @@ struct Behaviour {
     /// Start a real machine on launch.
     vms: bool,
     public_ip: String,
+    /// A bare repo that is served under /repo.git, and the password it needs.
+    repo: Option<(PathBuf, Option<String>)>,
 }
 
 struct State {
@@ -62,6 +65,8 @@ struct State {
     machines: Mutex<HashMap<String, Option<vm::Vm>>>,
     /// Every action and its parameters, in order.
     log: Mutex<Vec<(String, String, Params)>>,
+    /// Whether each request for the repo came with a password.
+    repo_log: Mutex<Vec<bool>>,
 }
 
 pub struct FakeAws {
@@ -155,6 +160,30 @@ impl State {
         }
     }
 
+    /// Serves a repo as plain files, which is enough for cloning.
+    fn serve_repo(&self, path: &str, headers: &http::HeaderMap) -> Response<Full<Bytes>> {
+        let repo = self.behaviour.lock().unwrap().repo.clone();
+        let sent = headers.get("authorization").and_then(|v| v.to_str().ok());
+        self.repo_log.lock().unwrap().push(sent.is_some());
+        let answer = |status: u16, body: Vec<u8>| {
+            Response::builder()
+                .status(status)
+                .header("www-authenticate", "Basic realm=\"test\"")
+                .body(Full::new(Bytes::from(body)))
+                .unwrap()
+        };
+        let Some((folder, password)) = repo else { return answer(404, vec![]) };
+        if let Some(password) = password {
+            use base64::{Engine, prelude::BASE64_STANDARD};
+            let expected = format!("Basic {}", BASE64_STANDARD.encode(format!("me:{password}")));
+            if sent != Some(&expected) {
+                return answer(401, vec![]);
+            }
+        }
+        assert!(!path.contains(".."));
+        std::fs::read(folder.join(path)).map_or_else(|_| answer(404, vec![]), |b| answer(200, b))
+    }
+
     fn prices(&self, region: &str) -> MockResponse {
         let b = self.behaviour.lock().unwrap();
         let items = b.prices.iter().filter(|p| p.region == region).map(|p| {
@@ -242,6 +271,7 @@ impl FakeAws {
             behaviour: Mutex::new(behaviour),
             machines: Default::default(),
             log: Default::default(),
+            repo_log: Default::default(),
         });
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -257,6 +287,9 @@ impl FakeAws {
                         if r.uri().path() == "/ip" {
                             let ip = state.behaviour.lock().unwrap().public_ip.clone();
                             return Ok(Response::new(Full::new(Bytes::from(ip + "\n"))));
+                        }
+                        if let Some(path) = r.uri().path().strip_prefix("/repo.git/") {
+                            return Ok(state.serve_repo(path, r.headers()));
                         }
                         let region = region_of(r.headers());
                         let body = r.into_body().collect().await?.to_bytes();
@@ -310,10 +343,28 @@ impl FakeAws {
         self.set(|b| b.public_ip = ip.into());
     }
 
+    /// Serves a bare repo to the virtual machines and returns its address.
+    pub fn serve_repo(&self, folder: &std::path::Path, password: Option<&str>) -> String {
+        git_server::git(folder, &["update-server-info"]);
+        self.set(|b| b.repo = Some((folder.into(), password.map(String::from))));
+        let port = self.address.rsplit(':').next().unwrap();
+        format!("http://{}:{port}/repo.git", git_server::HOST)
+    }
+    /// Whether each request for the repo came with a password.
+    pub fn repo_requests(&self) -> Vec<bool> {
+        self.state.repo_log.lock().unwrap().clone()
+    }
+    pub fn ssh_server(&self, repo: PathBuf) -> git_server::SshServer {
+        git_server::SshServer::start(&self.runtime, repo)
+    }
+
     /// The `cloudlift` binary, connected to this fake AWS.
     pub fn cloudlift(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_cloudlift"));
         c.args(args)
+            .current_dir(empty_folder())
+            .env_remove("SSH_AUTH_SOCK")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env_remove("AWS_PROFILE")
             .env("AWS_CONFIG_FILE", "/dev/null")
             .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
@@ -394,6 +445,16 @@ impl FakeAws {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+}
+
+/// Where cloudlift runs if the test doesn't say anything else.
+fn empty_folder() -> &'static std::path::Path {
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let folder = std::env::temp_dir().join("cloudlift-test-empty");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    })
 }
 
 pub fn signal(child: &std::process::Child, name: &str) {
