@@ -770,7 +770,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aws-config",
+ "aws-credential-types",
  "aws-sdk-ec2",
+ "aws-types",
  "base64 0.22.1",
  "bytes",
  "clap",

@@ -4,8 +4,11 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::time::Duration;
 
+/// The version number and the git commit, from build.rs.
+pub const VERSION: &str = env!("CLOUDLIFT_VERSION");
+
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version = VERSION, about, after_help = concat!("cloudlift ", env!("CLOUDLIFT_VERSION")))]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -15,6 +18,8 @@ pub struct Cli {
 pub enum Command {
     /// Run a command on a short-lived cloud machine
     Run(RunArgs),
+    /// Print version
+    Version,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]

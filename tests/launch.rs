@@ -3,6 +3,7 @@
 mod support;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
+use std::process::Output;
 use support::{FakeAws, price, stderr};
 
 fn launched_types(aws: &FakeAws) -> Vec<String> {
@@ -114,5 +115,61 @@ fn the_launch_request_contains_every_safeguard() {
     assert_eq!(firewall.len(), 1);
     let (_, rule) = &firewall[0];
     assert_eq!((rule["CidrIp"].as_str(), rule["FromPort"].as_str()), ("203.0.113.1/32", "22"));
+    aws.assert_nothing_left();
+}
+
+/// Runs cloudlift without credentials in the environment, but with this AWS credentials file.
+fn run_with_credentials_file(aws: &FakeAws, content: &str, profile: Option<&str>) -> Output {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), content).unwrap();
+    let mut c = aws.cloudlift(&SHORT);
+    c.env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env_remove("AWS_SESSION_TOKEN")
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .env("AWS_SHARED_CREDENTIALS_FILE", file.path());
+    if let Some(profile) = profile {
+        c.env("AWS_PROFILE", profile);
+    }
+    c.output().unwrap()
+}
+
+#[test]
+fn missing_credentials_are_reported_once() {
+    let aws = FakeAws::start(&[price("eu-north-1", "c5a.large", 2, 4, "0.01")]);
+    let out = run_with_credentials_file(&aws, "", None);
+    assert_eq!(out.status.code(), Some(125));
+    let text = stderr(&out);
+    assert!(text.starts_with("cloudlift: error: no AWS credentials found."), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    aws.assert_nothing_left();
+}
+
+#[test]
+fn the_cloudlift_profile_is_used_unless_another_one_is_chosen() {
+    let aws = FakeAws::start(&[price("eu-north-1", "c5a.large", 2, 4, "0.01")]);
+    let keys = "aws_access_key_id = test\naws_secret_access_key = test\n";
+    // The other profile can't work, so the exit shows which one was used.
+    let broken = "role_arn = arn:aws:iam::000000000000:role/x\nsource_profile = missing\n";
+
+    let own = format!("[default]\n{broken}[cloudlift]\n{keys}");
+    let out = run_with_credentials_file(&aws, &own, None);
+    assert!(stderr(&out).contains("launched c5a.large"), "{}", stderr(&out));
+
+    let out = run_with_credentials_file(&aws, &own, Some("default"));
+    assert_eq!(out.status.code(), Some(125));
+    let text = stderr(&out);
+    assert!(text.contains("couldn't load the AWS credentials"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+
+    let out = run_with_credentials_file(&aws, &format!("[default]\n{keys}"), None);
+    assert!(stderr(&out).contains("launched c5a.large"), "{}", stderr(&out));
+
+    // Keys in the environment also go first.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), format!("[cloudlift]\n{broken}")).unwrap();
+    let mut c = aws.cloudlift(&SHORT);
+    let out = c.env("AWS_SHARED_CREDENTIALS_FILE", file.path()).output().unwrap();
+    assert!(stderr(&out).contains("launched c5a.large"), "{}", stderr(&out));
     aws.assert_nothing_left();
 }
