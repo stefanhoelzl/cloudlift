@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      light:
+        description: Only the light checks, for /ship
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,26 +31,32 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST_VERSION --profile minimal --component clippy && rustup default $RUST_VERSION
+      - run: rustup toolchain install $RUST_VERSION --profile minimal --component clippy --component rustfmt && rustup default $RUST_VERSION
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - run: cargo test --locked
         if: ${{ !cancelled() }}
       # The tests with real virtual machines. They never use AWS.
       - name: Install QEMU and allow access to KVM
+        if: ${{ !inputs.light }}
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends qemu-system-x86 qemu-utils dosfstools mtools
           sudo chmod 666 /dev/kvm
       - name: Cache the image of the virtual machines
+        if: ${{ !inputs.light }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/cloudlift-test
           key: vm-image-${{ hashFiles('tests/support/vm.rs') }}
       - run: cargo test --locked --no-fail-fast --test machine --test sync -- --ignored
+        if: ${{ !inputs.light }}
 
   # Shares nothing with the other job, because a release build compiles everything differently.
   build:
+    if: ${{ !inputs.light }}
     # Older than the other job on purpose: the program also runs on newer systems, not on older ones.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
