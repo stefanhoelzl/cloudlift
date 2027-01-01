@@ -149,10 +149,7 @@ Two parts of the watchdog need proof before anyone relies on them:
 - Shutdown from inside terminates a *spot* instance together with its disk (unverified). Test this on real AWS.
 - A timer started in `bootcmd` works that early in the boot (unverified).
 
-Two measures make failures less likely:
-
-- The containers' memory limit is slightly below the machine's total, also for containers the job starts itself. A job then can't easily freeze the machine.
-- cloudlift keeps the laptop from sleeping while a job runs (proposed). On Linux it holds a systemd-logind sleep lock, requested over D-Bus. The system releases the lock when cloudlift exits, even after a crash. If the lock isn't available, cloudlift only prints a warning. Closing the lid still puts the laptop to sleep with systemd's default settings. How this behaves on common desktops is not tested (unverified).
+The containers' memory limit is slightly below the machine's total, also for containers the job starts itself. A job then can't easily freeze the machine.
 
 ### Accepted limits
 
@@ -236,3 +233,4 @@ Boot one VM and prove that its watchdog shuts it down. Cleanup tests come first,
 - Windows and macOS machines. macOS on AWS needs a dedicated host with a 24-hour minimum, so GitHub Actions runners were suggested for it later.
 - Other cloud providers
 - A build cache between jobs
+- Keeping the laptop awake while a job runs. Until then, a laptop that sleeps longer than the watchdog's countdown loses the job. On Linux, a systemd-logind sleep lock is a possible way to do it (unverified).
