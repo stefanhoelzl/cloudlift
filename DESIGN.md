@@ -42,7 +42,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--vcpu <n>` | 2 | Minimum number of vCPUs, not physical cores. |
-| `--memory <GB>` | 4 | Minimum memory. The smallest current non-burstable types with 2 vCPUs have 4 GB (checked in eu-north-1 only). |
+| `--memory <GB>` | 4 | Minimum memory. The smallest current non-burstable types with 2 vCPUs have 4 GB. Some old types have slightly less, but were not cheaper than the best offers elsewhere when checked. |
 | `--arch x86\|arm` | `x86` | CPU architecture. |
 | `--instance <type>` | none | Exact instance type. Cannot be combined with `--vcpu`, `--memory` or `--arch`. |
 | `--disk <GB>` | 50 | Disk size. |
@@ -201,7 +201,8 @@ That is accepted: the machine is single-use, holds no AWS credentials unless the
 ## Technology
 
 - **Local:** one Rust binary. The only other requirement is `git`. SSH comes from a library (`russh`), archives use `tar` and `zstd`, and AWS calls use the official AWS SDK for Rust.
-- **On the machine:** standard Linux with Docker and git, driven by a small shell script. There is no agent of our own.
+- **On the machine:** Linux with Docker and git, driven by a small shell script. There is no agent of our own.
+- **Machine image:** Amazon's ECS-optimized image of Amazon Linux 2023, because it already contains Docker. In the spike, installing Docker and git on the standard image took about a minute.
 - **No S3:** everything goes directly between laptop and machine.
 
 ## Testing
@@ -236,10 +237,7 @@ Turn the watchdog spike into the first permanent machine test. Cleanup tests com
 
 ## Open questions
 
-- Which exact AWS machine image is used? The spike compared two images of Amazon Linux 2023. Neither contains git.
-  - The **ECS-optimized image** already contains Docker and is the suggested choice (proposed).
-  - On the **standard image**, installing Docker and git took about a minute.
-- How does git get onto the machine quickly? Options are installing it during startup or running it from a small container.
+- How does git get onto the machine quickly? The chosen machine image doesn't contain it. Options are installing it during startup or running it from a small container.
 
 ## Not in v1
 
