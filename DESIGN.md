@@ -32,9 +32,10 @@ There is one accepted gap in the first requirement, described under [No machine 
 ## Prerequisites
 
 - `git` installed locally.
-- AWS credentials.
-- The regions eu-south-2 and eu-south-1 enabled once in the AWS account.
-- A spot quota large enough for several machines at once.
+- An AWS account of the type "advanced". Accounts from AWS's new project-based sign-up don't work as they are: AWS's [policies for projects](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html) block spot machines and limit each project to one assigned region.
+- AWS credentials for that account.
+- Optional: the regions eu-south-1 and eu-south-2 enabled once in the account. They are disabled by default. Without them, cloudlift has fewer regions to choose from.
+- A spot quota large enough for several machines at once. It applies per region.
 
 ## Options
 
@@ -89,7 +90,10 @@ Accepted downsides: a slow upload leaves less time for the command, and results 
 
 ### Regions and machine types
 
-The allowed regions are eu-north-1, eu-south-2, eu-west-3 and eu-south-1. In a third-party price snapshot they were the cheapest worldwide for x86, and they keep code in the EU.
+The allowed regions are all AWS regions in the EU: eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1 and eu-west-3. cloudlift uses only those that are enabled in the account.
+
+- They keep code in the EU. eu-west-2 (London) and eu-central-2 (Zurich) are left out because they are not in the EU.
+- Spot prices change, so cloudlift doesn't rely on a fixed list of cheap regions. More regions also mean more chances to find free capacity.
 
 Burstable and "flex" types are excluded because they can be throttled, which is wrong for compute-heavy work.
 
