@@ -128,42 +128,60 @@ impl Session {
     }
 
     /// Runs a command and returns its exit code. Fails if the connection is lost before that.
+    /// If the command ends before it has read all of its input, the rest is not sent.
     pub async fn exec(
         &self,
         command: &str,
         stdin: Input<'_>,
         mut output: impl AsyncFnMut(Stream, &[u8]) -> Result<()>,
     ) -> Result<u32> {
-        let mut channel = self.handle.channel_open_session().await?;
+        let channel = self.handle.channel_open_session().await?;
         if self.agent.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             channel.agent_forward(false).await?;
         }
         channel.exec(true, command).await?;
-        match stdin {
-            Input::Bytes(b"") => {}
-            Input::Bytes(bytes) => channel.data(bytes).await?,
-            Input::File(path) => {
-                let mut file = tokio::fs::File::open(path).await?;
-                let size = file.metadata().await?.len();
-                let (mut sent, mut reported) = (0, Instant::now());
-                let mut buffer = vec![0; 1 << 18];
-                loop {
-                    let n = file.read(&mut buffer).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    channel.data(&buffer[..n]).await?;
-                    sent += n as u64;
-                    if reported.elapsed() > Duration::from_secs(15) {
-                        reported = Instant::now();
-                        say!("{}% uploaded", sent * 100 / size.max(1));
+        // Read while sending: unread messages fill the channel's queue, and then russh stops the
+        // whole connection. During an upload these are the machine's requests for more data.
+        let (mut reader, writer) = channel.split();
+        let send = async {
+            match stdin {
+                Input::Bytes(b"") => {}
+                Input::Bytes(bytes) => writer.data(bytes).await?,
+                Input::File(path) => {
+                    let mut file = tokio::fs::File::open(path).await?;
+                    let size = file.metadata().await?.len();
+                    let (mut sent, mut reported) = (0, Instant::now());
+                    let mut buffer = vec![0; 1 << 18];
+                    loop {
+                        let n = file.read(&mut buffer).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        writer.data(&buffer[..n]).await?;
+                        sent += n as u64;
+                        if reported.elapsed() > Duration::from_secs(15) {
+                            reported = Instant::now();
+                            say!("{}% uploaded", sent * 100 / size.max(1));
+                        }
                     }
                 }
             }
-        }
-        channel.eof().await?;
+            writer.eof().await?;
+            anyhow::Ok(())
+        };
+        tokio::pin!(send);
+        let mut sending = true;
         let mut code = None;
-        while let Some(msg) = channel.wait().await {
+        loop {
+            let msg = tokio::select! {
+                sent = &mut send, if sending => {
+                    sent?;
+                    sending = false;
+                    continue;
+                }
+                msg = reader.wait() => msg,
+            };
+            let Some(msg) = msg else { break };
             match msg {
                 ChannelMsg::Data { data } => output(Stream::Stdout, &data).await?,
                 ChannelMsg::ExtendedData { data, ext: 1 } => output(Stream::Stderr, &data).await?,
