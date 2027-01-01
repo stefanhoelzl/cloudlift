@@ -38,6 +38,7 @@ src/settings.rs fixed values, and overrides for tests
 machine/        cloud-init instructions and the shell script for the machine
 tests/          tests that run the real binary
 tests/support/  the test helper: a fake AWS, git servers and virtual machines
+.github/        the checks that run on GitHub
 ```
 
 Keep AWS-specific code separate from the rest, because other providers may follow.
@@ -47,6 +48,8 @@ Keep AWS-specific code separate from the rest, because other providers may follo
 1. **Fast:** `cargo test` runs the real binary against a fake AWS.
 2. **Machine:** `cargo test --test machine --test sync -- --ignored` starts real virtual machines. It needs KVM, QEMU, `mkfs.vfat` and `mcopy`. The first run downloads about 1.6 GB and prepares an image in `~/.cache/cloudlift-test`.
 3. **Real AWS:** not automated yet.
+
+On GitHub, `.github/workflows/ci.yml` runs clippy, test levels 1 and 2, and a release build for every pull request and every push to `main`. Run `cargo clippy --all-targets -- -D warnings` before you commit: warnings fail there.
 
 The first build takes several minutes and about 4 GB of memory, because the AWS library is large.
 
