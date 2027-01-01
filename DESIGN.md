@@ -132,8 +132,8 @@ The sync happens on the machine, in `/work`. That folder is bind-mounted into th
   - branches, tags and remotes as they are locally, without passwords in the remote addresses
   - what is staged is not preserved: those changes arrive as uncommitted ones
 - **Clone not possible:** if the clone fails, for example because the git server is only reachable through a VPN, or the repo has no remote, cloudlift uploads the repo with its full history from the laptop. The rest works the same way.
-- **Subfolder of a repo:** cloudlift syncs the whole repo and runs the command in that subfolder, because builds often need files from elsewhere in the repo (proposed).
-- **Submodules and repos inside the folder:** their files are uploaded, but not their history (proposed).
+- **Subfolder of a repo:** cloudlift syncs the whole repo and runs the command in that subfolder, because builds often need files from elsewhere in the repo.
+- **Submodules and repos inside the folder:** their files are uploaded, but not their history.
 - **No repo:** cloudlift uploads the folder without gitignored files.
 - **No scan for secrets:** cloudlift doesn't search the files for AWS keys. What is in the user's folder is the user's choice.
 
@@ -148,11 +148,11 @@ Remaining risk: an HTTPS token, which often covers all of the user's repos, is b
 
 ### Results
 
-- New and changed files come back. Gitignored ones come back only with `--download`.
+- New and changed files come back. A local file that the user didn't touch during the run is updated in place. Gitignored ones come back only with `--download`.
 - Local files are never deleted.
 - A file the user edited in the meantime is never overwritten. The job's version is saved next to it, as `name.cloudlift`. The same applies to files the user created or deleted in the meantime.
 - Deletions and commits that the job makes stay on the machine. Files it changed come back, but nothing inside `.git` does.
-- If fetching the results fails after a successful command, the exit code is 125 (proposed).
+- If fetching the results fails after a successful command, the exit code is 125.
 
 ### Transfer format
 
