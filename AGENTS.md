@@ -35,6 +35,7 @@ src/sync.rs     which files go up, and how results come back
 src/git.rs      calls to the local git, and credentials for the clone
 src/cli.rs      the command line
 src/settings.rs fixed values, and overrides for tests
+build.rs        puts the git commit into the version
 machine/        cloud-init instructions and the shell script for the machine
 tests/          tests that run the real binary
 tests/support/  the test helper: a fake AWS, git servers and virtual machines

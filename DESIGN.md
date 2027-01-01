@@ -17,7 +17,7 @@ cloudlift runs a compute-heavy command on a cheap, short-lived cloud machine as 
 cloudlift run [options] -- <command>
 ```
 
-`run` is an explicit subcommand so that more commands can be added later. It is the only command in v1. A `ps` command was considered and dropped.
+`run` is an explicit subcommand so that more commands can be added later. Besides `help` and `version`, it is the only command in v1. A `ps` command was considered and dropped.
 
 ## What works so far
 
@@ -45,7 +45,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 
 - `git` installed locally.
 - An AWS account of the type "advanced". Accounts from AWS's new project-based sign-up don't work as they are: AWS's [policies for projects](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html) block spot machines and limit each project to one assigned region. After activating advanced features, a region policy (`RegionFloor`) can still block the other regions until the user edits it.
-- AWS credentials for that account.
+- AWS credentials for that account. cloudlift uses the AWS profile `cloudlift` if it exists. `AWS_PROFILE` and access keys in the environment take precedence over it, and without that profile the usual AWS lookup applies. Missing or unusable credentials are reported once, before anything else happens.
 - Optional: the regions eu-south-1 and eu-south-2 enabled once in the account. They are disabled by default. Without them, cloudlift has fewer regions to choose from.
 - A spot quota large enough for several machines at once. It applies per region.
 
@@ -223,6 +223,7 @@ That is accepted: the machine is single-use, holds no AWS credentials unless the
 ## Technology
 
 - **Local:** one Rust binary. The only other requirement is `git`. SSH comes from a library (`russh`), archives use `tar` and `zstd`, and AWS calls use the official AWS SDK for Rust.
+- **Version:** `version` and `help`, also written `--version` and `--help`, show the git commit that the binary was built from, and `modified` if its sources had uncommitted changes.
 - **On the machine:** Linux with Docker, driven by a small shell script. git runs from a small container (`alpine/git`, fixed to one version), because the machine image doesn't contain it. On real AWS, pulling it took about 4 seconds and installing git about 25. There is no agent of our own.
 - **Machine image:** Amazon's ECS-optimized image of Amazon Linux 2023, because it already contains Docker. In the spike, installing Docker and git on the standard image took about a minute.
 - **No S3:** everything goes directly between laptop and machine.

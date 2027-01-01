@@ -21,7 +21,13 @@ mod sync;
 use clap::Parser;
 
 fn main() {
-    let cli::Command::Run(args) = cli::Cli::parse().command;
+    let args = match cli::Cli::parse().command {
+        cli::Command::Run(args) => args,
+        cli::Command::Version => {
+            println!("cloudlift {}", cli::VERSION);
+            return;
+        }
+    };
     // Before anything is launched.
     let env = match cli::resolve_env(&args.env) {
         Ok(env) => env,

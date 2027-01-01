@@ -6,6 +6,7 @@ use crate::{
     settings::REGIONS,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use aws_credential_types::provider::{ProvideCredentials, error::CredentialsError};
 use aws_sdk_ec2::{
     Client,
     error::{DisplayErrorContext, ProvideErrorMetadata, SdkError},
@@ -18,6 +19,7 @@ use aws_sdk_ec2::{
         VolumeType,
     },
 };
+use aws_types::os_shim_internal::{Env, Fs};
 use futures::future::join_all;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -28,6 +30,8 @@ use std::{
 const TAG: &str = "cloudlift";
 /// The job that a machine or firewall group belongs to.
 const JOB_TAG: &str = "cloudlift-job";
+/// The AWS profile that is used if it exists and the user chose nothing else.
+const PROFILE: &str = "cloudlift";
 
 /// A machine that could be launched.
 #[derive(Clone, Debug)]
@@ -105,16 +109,47 @@ fn is_expired(tags: &[Tag], now: u64) -> bool {
     value.and_then(|v| v.parse::<u64>().ok()).is_some_and(|deadline| deadline < now)
 }
 
+/// Whether to use the profile `cloudlift`. What the user sets in the environment goes first.
+async fn use_own_profile() -> bool {
+    let is_set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if is_set("AWS_PROFILE") || is_set("AWS_ACCESS_KEY_ID") {
+        return false;
+    }
+    // A broken file is reported when the credentials are loaded.
+    aws_config::profile::load(&Fs::real(), &Env::real(), &Default::default(), None)
+        .await
+        .is_ok_and(|profiles| profiles.get_profile(PROFILE).is_some())
+}
+
+async fn check_credentials(config: &aws_config::SdkConfig) -> Result<()> {
+    let provider = config.credentials_provider().context("no AWS credentials found")?;
+    match provider.provide_credentials().await {
+        Ok(_) => Ok(()),
+        Err(CredentialsError::CredentialsNotLoaded(_)) => bail!(
+            "no AWS credentials found. Create the AWS profile '{PROFILE}' with 'aws configure \
+             --profile {PROFILE}', or choose another one with AWS_PROFILE"
+        ),
+        Err(e) => Err(anyhow::Error::new(e).context("couldn't load the AWS credentials")),
+    }
+}
+
 impl Aws {
-    pub async fn connect() -> Self {
-        let config = aws_config::load_from_env().await;
+    /// Fails if there are no usable credentials, so that this is reported once and not by every
+    /// request.
+    pub async fn connect() -> Result<Self> {
+        let mut loader = aws_config::from_env();
+        if use_own_profile().await {
+            loader = loader.profile_name(PROFILE);
+        }
+        let config = loader.load().await;
+        check_credentials(&config).await?;
         let clients = REGIONS.iter().map(|region| {
             let c = aws_sdk_ec2::config::Builder::from(&config)
                 .region(aws_sdk_ec2::config::Region::new(*region))
                 .build();
             (*region, Client::from_conf(c))
         });
-        Aws { clients: clients.collect() }
+        Ok(Aws { clients: clients.collect() })
     }
 
     fn client(&self, region: &str) -> &Client {

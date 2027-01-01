@@ -82,6 +82,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub async fn run(args: RunArgs, env: Vec<String>) -> i32 {
+    // Before Ctrl-C is handled, so that it also stops a slow credential lookup.
+    let aws = match Aws::connect().await {
+        Ok(aws) => aws,
+        Err(e) => {
+            say!("error: {e:#}");
+            return FAILED;
+        }
+    };
     let stop = match stop_signal() {
         Ok(s) => s,
         Err(e) => {
@@ -101,7 +109,7 @@ pub async fn run(args: RunArgs, env: Vec<String>) -> i32 {
         args,
         env,
         settings: Settings::load(),
-        aws: Aws::connect().await,
+        aws,
         keys,
         source: Default::default(),
         started: Default::default(),
