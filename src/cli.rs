@@ -57,7 +57,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "VAR[=VALUE]")]
     pub env: Vec<String>,
 
-    /// The command and its arguments
+    /// The command and its arguments. A single quoted argument like 'make && make test' runs in a
+    /// shell
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
 }
@@ -86,9 +87,36 @@ pub fn resolve_env(options: &[String]) -> Result<Vec<String>> {
         .collect()
 }
 
+/// What to run in the container. Several arguments run exactly as they are. A single argument
+/// that is more than a plain program name runs in a shell.
+pub fn resolve_command(command: &[String]) -> Vec<String> {
+    let plain = |c: char| c.is_alphanumeric() || "_-./+:@%,".contains(c);
+    match command {
+        [line] if !line.chars().all(plain) => vec!["sh".into(), "-c".into(), line.clone()],
+        _ => command.to_vec(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolved(command: &[&str]) -> Vec<String> {
+        resolve_command(&command.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn several_arguments_run_as_they_are() {
+        assert_eq!(resolved(&["echo", "a && b", "$X"]), ["echo", "a && b", "$X"]);
+        assert_eq!(resolved(&["/usr/bin/make"]), ["/usr/bin/make"]);
+    }
+
+    #[test]
+    fn a_single_argument_with_shell_syntax_runs_in_a_shell() {
+        for line in ["make && make test", "a|b", "echo $X", "make test"] {
+            assert_eq!(resolved(&[line]), ["sh", "-c", line]);
+        }
+    }
 
     #[test]
     fn env_values_may_contain_equals_signs() {

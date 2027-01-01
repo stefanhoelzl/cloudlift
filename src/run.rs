@@ -3,7 +3,7 @@
 
 use crate::{
     aws::{Aws, Launch, LaunchError, Offer, POLL},
-    cli::RunArgs,
+    cli::{RunArgs, resolve_command},
     say,
     settings::{RESULTS_ALLOWANCE, Settings},
     ssh::{Keys, Session, Stream},
@@ -283,7 +283,7 @@ impl Job {
 
         let mut start = vec![self.args.image.clone(), self.env.len().to_string()];
         start.extend(self.env.iter().cloned());
-        start.extend(self.args.command.iter().cloned());
+        start.extend(resolve_command(&self.args.command));
         let stdin: Vec<u8> = start.iter().flat_map(|s| [s.as_bytes(), b"\0"].concat()).collect();
         let started = self.call(machine, "start", &stdin).await?;
         match started.code {

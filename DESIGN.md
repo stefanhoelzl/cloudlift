@@ -64,7 +64,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 | `--download <pattern>` | none | Adds gitignored files to the results. Repeatable. |
 
 - **Machine size:** older machine generations are allowed, because they can be the cheapest match.
-- **Command:** it runs directly, without a shell, and replaces the image's entrypoint (proposed). For pipes or `&&`, use `sh -c '...'`.
+- **Command:** several arguments run exactly as typed, without a shell. A single quoted argument that contains spaces or characters such as `&&`, `|` or `$` runs through `sh`, for example `cloudlift run -- 'make && make test'`. The command replaces the image's entrypoint (proposed).
 - **Image:** `ubuntu:latest` is the current long-term release. It contains almost no tools, so real jobs usually need their own image. cloudlift prints the exact image used, because a tag like `latest` changes over time.
 - **Environment:** `--env VAR` takes the value from the local shell and is an error if the variable isn't set there. cloudlift checks this before it launches a machine. Values are never printed. AWS keys are not blocked here, because passing one is an explicit choice (requirement 4).
 - **Patterns:** `--upload` and `--download` use gitignore-style patterns and are independent of each other. A pattern that matches nothing causes a warning.
@@ -79,7 +79,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 6. **Run.** The command runs in the container with live stdout and stderr. Its exit code is passed through.
 7. **Finish.** cloudlift fetches the results, terminates the machine and verifies that it is gone. At the end it prints a price summary.
 
-In a spike on real AWS, SSH was ready 16 to 18 seconds after the launch request. Preparing the code and pulling the image come on top. The total is a guess so far: about one minute until the command starts, up to two with large images (unverified).
+On real AWS, a command in `ubuntu:latest` started about 38 seconds after `cloudlift run`: about 16 seconds until the launch, most of it for the price lookup, 14 until SSH was ready, and the rest for pulling the image and starting the container. Large images and file sync take longer.
 
 ### Timeout and exit codes
 
@@ -208,7 +208,7 @@ This has to happen before the watchdog's countdown of up to 5 minutes runs out.
 
 ### Docker access
 
-Docker is always available to jobs; the image must contain the `docker` command. This gives a job control over its whole machine, including the watchdog and the metadata service. In the spike, a hop limit of 1 blocked the metadata service for a normal container, but not for one started with `--network host`.
+Docker is always available to jobs; the image must contain the `docker` command. Containers that the job starts share the memory limit, which was confirmed on real AWS. Docker access gives a job control over its whole machine, including the watchdog and the metadata service. In the spike, a hop limit of 1 blocked the metadata service for a normal container, but not for one started with `--network host`.
 
 That is accepted: the machine is single-use, holds no AWS credentials unless the user passed some, and the firewall sits outside it.
 
