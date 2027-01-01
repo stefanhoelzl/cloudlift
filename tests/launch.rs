@@ -78,6 +78,42 @@ fn a_region_that_denies_access_is_skipped_with_a_warning() {
     aws.deny("eu-north-1");
     let out = aws.run(&SHORT);
     assert!(stderr(&out).contains("warning: skipping eu-north-1"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("trying again"), "{}", stderr(&out));
+    assert_eq!(launched_types(&aws), ["m5.large"]);
+    aws.assert_nothing_left();
+}
+
+/// How often the AWS library itself sends a request.
+const LIBRARY_ATTEMPTS: u32 = 3;
+
+fn price_lookups(aws: &FakeAws, region: &str) -> usize {
+    aws.requests("DescribeSpotPriceHistory").iter().filter(|(r, _)| r == region).count()
+}
+
+#[test]
+fn a_region_that_gives_no_answer_is_asked_again() {
+    let aws = FakeAws::start(&[
+        price("eu-north-1", "c5a.large", 2, 4, "0.01"),
+        price("eu-west-3", "m5.large", 2, 8, "0.02"),
+    ]);
+    aws.leave_prices_unanswered("eu-north-1", LIBRARY_ATTEMPTS);
+    let out = aws.run(&SHORT);
+    assert!(stderr(&out).contains("couldn't reach eu-north-1, trying again"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("skipping"), "{}", stderr(&out));
+    assert_eq!(launched_types(&aws), ["c5a.large"]);
+    aws.assert_nothing_left();
+}
+
+#[test]
+fn a_region_that_never_answers_is_skipped_with_a_warning() {
+    let aws = FakeAws::start(&[
+        price("eu-north-1", "c5a.large", 2, 4, "0.01"),
+        price("eu-west-3", "m5.large", 2, 8, "0.02"),
+    ]);
+    aws.leave_prices_unanswered("eu-north-1", u32::MAX);
+    let out = aws.run(&SHORT);
+    assert!(stderr(&out).contains("warning: skipping eu-north-1"), "{}", stderr(&out));
+    assert_eq!(price_lookups(&aws, "eu-north-1"), 2 * LIBRARY_ATTEMPTS as usize);
     assert_eq!(launched_types(&aws), ["m5.large"]);
     aws.assert_nothing_left();
 }

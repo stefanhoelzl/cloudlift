@@ -28,7 +28,7 @@ pub enum Arch {
     Arm,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct RunArgs {
     /// Minimum number of vCPUs
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
