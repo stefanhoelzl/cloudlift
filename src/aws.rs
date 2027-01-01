@@ -25,6 +25,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::task::JoinSet;
 
 /// Marks everything cloudlift creates. The value is the deadline, or `network` for the network.
 const TAG: &str = "cloudlift";
@@ -50,6 +51,18 @@ pub enum LaunchError {
     RegionFull(String),
     Other(anyhow::Error),
 }
+
+/// AWS gave no answer, so asking again can help.
+#[derive(Debug)]
+struct Unreachable(String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
 
 impl<E: Into<anyhow::Error>> From<E> for LaunchError {
     fn from(e: E) -> Self {
@@ -83,6 +96,9 @@ where
 {
     match (e.code(), e.message()) {
         (Some(code), Some(message)) => anyhow!("{code}: {message}"),
+        _ if matches!(e, SdkError::DispatchFailure(_) | SdkError::TimeoutError(_)) => {
+            Unreachable(DisplayErrorContext(e).to_string()).into()
+        }
         _ => anyhow!("{}", DisplayErrorContext(e)),
     }
 }
@@ -172,13 +188,24 @@ impl Aws {
     }
 
     async fn offers_up_to(&self, args: &RunArgs, vcpus: Option<u32>) -> Result<Vec<Offer>> {
-        let results = join_all(self.clients.iter().map(async |(region, client)| {
-            (*region, region_offers(region, client, args, vcpus).await)
-        }))
-        .await;
+        // A task for each region, so that a large answer from one doesn't hold up the others.
+        let mut lookups = JoinSet::new();
+        for (&region, client) in &self.clients {
+            let (client, args) = (client.clone(), args.clone());
+            lookups.spawn(async move {
+                let mut result = region_offers(region, &client, &args, vcpus).await;
+                // A skipped region can make the job much more expensive.
+                if result.as_ref().is_err_and(|e| e.is::<Unreachable>()) {
+                    say!("couldn't reach {region}, trying again");
+                    result = region_offers(region, &client, &args, vcpus).await;
+                }
+                (region, result)
+            });
+        }
         let mut offers = Vec::new();
         let mut errors = Vec::new();
-        for (region, result) in results {
+        while let Some(lookup) = lookups.join_next().await {
+            let (region, result) = lookup?;
             match result {
                 Ok(found) => offers.extend(found),
                 Err(e) => errors.push((region, e)),
@@ -195,7 +222,7 @@ impl Aws {
                 say!("warning: skipping {region}: {text}");
             }
         }
-        offers.sort_by(|a, b| a.price.total_cmp(&b.price));
+        offers.sort_by(|a, b| a.price.total_cmp(&b.price).then(a.region.cmp(b.region)));
         Ok(offers)
     }
 

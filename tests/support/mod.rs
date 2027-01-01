@@ -46,6 +46,8 @@ struct Behaviour {
     prices: Vec<Price>,
     no_capacity: HashSet<&'static str>,
     denied_regions: HashSet<&'static str>,
+    /// How many price lookups in a region still get no answer.
+    unanswered_prices: HashMap<&'static str, u32>,
     /// Answers of the next terminate requests that fail.
     failing_terminates: u32,
     /// The launch creates the machine, but the answer is an error.
@@ -164,6 +166,20 @@ impl State {
                 self.winterbaume(&region, body).await
             }
             _ => self.winterbaume(&region, body).await,
+        }
+    }
+
+    /// Whether the connection breaks instead of an answer.
+    fn breaks_connection(&self, region: &str, body: &[u8]) -> bool {
+        let is_price = form_urlencoded::parse(body)
+            .any(|(k, v)| k == "Action" && v == "DescribeSpotPriceHistory");
+        let mut b = self.behaviour.lock().unwrap();
+        match b.unanswered_prices.get_mut(region) {
+            Some(left) if is_price && *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -300,11 +316,15 @@ impl FakeAws {
                         }
                         let region = region_of(r.headers());
                         let body = r.into_body().collect().await?.to_bytes();
+                        let breaks = state.breaks_connection(&region, &body);
                         let m = state.handle(region, body).await;
+                        if breaks {
+                            return Err("no answer (fake)".into());
+                        }
                         let mut response = Response::new(Full::new(m.body));
                         *response.status_mut() = http::StatusCode::from_u16(m.status).unwrap();
                         *response.headers_mut() = m.headers;
-                        Ok::<_, hyper::Error>(response)
+                        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(response)
                     }
                 });
                 let http = hyper::server::conn::http1::Builder::new();
@@ -335,6 +355,12 @@ impl FakeAws {
     pub fn deny(&self, region: &'static str) {
         self.set(|b| {
             b.denied_regions.insert(region);
+        });
+    }
+    /// The next price lookups in a region get no answer.
+    pub fn leave_prices_unanswered(&self, region: &'static str, count: u32) {
+        self.set(|b| {
+            b.unanswered_prices.insert(region, count);
         });
     }
     pub fn fail_terminates(&self, count: u32) {
