@@ -27,7 +27,7 @@ The first milestone runs a command on a machine and always deletes the machine a
 - live output, exit code, `--env`, `--image` and the timeout
 - all three cleanup layers, including reconnecting after a dropout or a change of IP address
 
-Not built yet: file sync (`--workdir`, `--upload`, `--download`, results), git credentials, and the restart after a spot interruption. An interruption is reported as an error for now.
+Not built yet: file sync (`--workdir`, `--upload`, `--download`, results) and git credentials.
 
 ## Requirements
 
@@ -110,6 +110,8 @@ The allowed regions are all AWS regions in the EU: eu-central-1, eu-north-1, eu-
 Burstable and "flex" types are excluded because they can be throttled, which is wrong for compute-heavy work.
 
 ### Spot interruption
+
+For now, an interruption is reported as an error and the job is lost. The handling below is deferred.
 
 - **First interruption, within the first hour:** cloudlift restarts the job once from scratch, on the cheapest available option and with a fresh timeout and deadline. AWS doesn't charge for the instance time in this case.
 - **Second interruption, or one after the first hour:** the job is reported as interrupted. Before that, cloudlift tries to fetch partial results during the two-minute notice.
@@ -257,4 +259,5 @@ Turn the watchdog spike into the first permanent machine test. Cleanup tests com
 - Windows and macOS machines. macOS on AWS needs a dedicated host with a 24-hour minimum, so GitHub Actions runners were suggested for it later.
 - Other cloud providers
 - A build cache between jobs
+- Restarting after a spot interruption, and fetching partial results before it. See [Spot interruption](#spot-interruption).
 - Keeping the laptop awake while a job runs. Until then, a laptop that sleeps longer than the watchdog's countdown loses the job. On Linux, a systemd-logind sleep lock is a possible way to do it (unverified).
