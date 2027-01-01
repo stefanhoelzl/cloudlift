@@ -14,7 +14,7 @@ const IMAGE: &str = "public.ecr.aws/docker/library/busybox:stable";
 
 /// `cloudlift run` with short countdowns.
 fn cloudlift(aws: &FakeAws, options: &[&str], shell: &str) -> Command {
-    let args = [&["run", "--image", IMAGE], options, &["--", "sh", "-c", shell]].concat();
+    let args = [&["run", "--image", IMAGE], options, &["--", shell]].concat();
     let mut c = aws.cloudlift(&args);
     c.env("CLOUDLIFT_TEST_COUNTDOWN", "20").env("CLOUDLIFT_TEST_RESET_INTERVAL", "4");
     c
