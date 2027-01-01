@@ -32,7 +32,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 ## Prerequisites
 
 - `git` installed locally.
-- An AWS account of the type "advanced". Accounts from AWS's new project-based sign-up don't work as they are: AWS's [policies for projects](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html) block spot machines and limit each project to one assigned region.
+- An AWS account of the type "advanced". Accounts from AWS's new project-based sign-up don't work as they are: AWS's [policies for projects](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html) block spot machines and limit each project to one assigned region. After activating advanced features, a region policy (`RegionFloor`) can still block the other regions until the user edits it.
 - AWS credentials for that account.
 - Optional: the regions eu-south-1 and eu-south-2 enabled once in the account. They are disabled by default. Without them, cloudlift has fewer regions to choose from.
 - A spot quota large enough for several machines at once. It applies per region.
@@ -42,7 +42,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--vcpu <n>` | 2 | Minimum number of vCPUs, not physical cores. |
-| `--memory <GB>` | 4 | Minimum memory. The smallest current non-burstable types with 2 vCPUs have 4 GB (unverified). |
+| `--memory <GB>` | 4 | Minimum memory. The smallest current non-burstable types with 2 vCPUs have 4 GB (checked in eu-north-1 only). |
 | `--arch x86\|arm` | `x86` | CPU architecture. |
 | `--instance <type>` | none | Exact instance type. Cannot be combined with `--vcpu`, `--memory` or `--arch`. |
 | `--disk <GB>` | 50 | Disk size. |
@@ -68,7 +68,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 6. **Run.** The command runs in the container with live stdout and stderr. Its exit code is passed through.
 7. **Finish.** cloudlift fetches the results, terminates the machine and verifies that it is gone. At the end it prints a price summary.
 
-Startup is a guess so far: about one minute until the command starts, up to two with large images (unverified).
+In a spike on real AWS, SSH was ready 16 to 18 seconds after the launch request. Preparing the code and pulling the image come on top. The total is a guess so far: about one minute until the command starts, up to two with large images (unverified).
 
 ### Timeout and exit codes
 
@@ -90,7 +90,7 @@ Accepted downsides: a slow upload leaves less time for the command, and results 
 
 ### Regions and machine types
 
-The allowed regions are all AWS regions in the EU: eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1 and eu-west-3. cloudlift uses only those that are enabled in the account.
+The allowed regions are all AWS regions in the EU: eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1 and eu-west-3. cloudlift uses only those that are enabled in the account. An organization policy can block a region that AWS lists as enabled, so cloudlift skips regions that deny access and prints a warning (proposed).
 
 - They keep code in the EU. eu-west-2 (London) and eu-central-2 (Zurich) are left out because they are not in the EU.
 - Spot prices change, so cloudlift doesn't rely on a fixed list of cheap regions. More regions also mean more chances to find free capacity.
@@ -148,10 +148,11 @@ Three layers make sure that machines disappear:
    - After a short dropout, cloudlift reconnects and the job continues, also when the laptop's [IP address changed](#change-of-ip-address).
 3. **The next run.** The next `cloudlift run` removes machines past their deadline. This is only needed when the machine is frozen or its watchdog was stopped, **and** the laptop failed too.
 
-Two parts of the watchdog need proof before anyone relies on them:
+A spike on real AWS confirmed the watchdog, with one spot machine each from two Amazon Linux images:
 
-- Shutdown from inside terminates a *spot* instance together with its disk (unverified). Test this on real AWS.
-- A timer started in `bootcmd` works that early in the boot (unverified).
+- A systemd timer started in `bootcmd` was active about 5 to 8 seconds after the kernel started. Resetting it over SSH also worked.
+- When it ran out, both machines shut themselves down. AWS reported them as terminated, and their disks were gone seconds later.
+- On one machine, AWS reported the shutdown only about 90 seconds after the countdown ended. systemd timers may fire up to a minute late by default, so the timer needs `AccuracySec=1s`. Services that stop slowly can delay a shutdown too, so a forced power-off should be considered (unverified).
 
 The containers' memory limit is slightly below the machine's total, also for containers the job starts itself. A job then can't easily freeze the machine.
 
@@ -193,7 +194,7 @@ This has to happen before the watchdog's countdown of up to 5 minutes runs out.
 
 ### Docker access
 
-Docker is always available to jobs; the image must contain the `docker` command. This gives a job control over its whole machine, including the watchdog and probably the metadata service.
+Docker is always available to jobs; the image must contain the `docker` command. This gives a job control over its whole machine, including the watchdog and the metadata service. In the spike, a hop limit of 1 blocked the metadata service for a normal container, but not for one started with `--network host`.
 
 That is accepted: the machine is single-use, holds no AWS credentials unless the user passed some, and the firewall sits outside it.
 
@@ -215,7 +216,13 @@ The suite tests user-visible behaviour: it runs the real binary and checks outpu
    - At most two VMs run at once, with about 2 GB each.
 3. **Real AWS tests.** A few tests, started by hand, cover what a fake can't prove: the firewall between jobs, permissions, quotas, actual deletion of machine and disk, and ARM.
 
-winterbaume and the QEMU helper have not been tried together (unverified). Only winterbaume's source was checked for the needed calls; nothing was run. winterbaume is young, so `moto` in server mode is the fallback if it falls short.
+A local spike with a small helper confirmed that winterbaume and QEMU work together: "no capacity", launch, SSH with a verified host key, a frozen machine deleted through the API, and a machine that shut itself down and was reported as terminated. It showed what the helper has to do:
+
+- **Act as an HTTP server.** The real binary is a separate process, so the helper passes its requests on to the winterbaume library. cloudlift needs settings for the AWS address and the SSH port in tests.
+- **Fill winterbaume's gaps.** Besides returning no spot prices, it ignores the startup instructions and returns no public IP address.
+- **Allow for build time.** The first build of the helper took about five minutes.
+
+winterbaume is young, so `moto` in server mode stays the fallback if it falls short.
 
 Rejected:
 
@@ -225,11 +232,14 @@ Rejected:
 
 ### Suggested first step
 
-Boot one VM and prove that its watchdog shuts it down. Cleanup tests come first, because cleanup is the most important requirement.
+Turn the watchdog spike into the first permanent machine test. Cleanup tests come first, because cleanup is the most important requirement.
 
 ## Open questions
 
-- Which exact AWS machine image is used?
+- Which exact AWS machine image is used? The spike compared two images of Amazon Linux 2023. Neither contains git.
+  - The **ECS-optimized image** already contains Docker and is the suggested choice (proposed).
+  - On the **standard image**, installing Docker and git took about a minute.
+- How does git get onto the machine quickly? Options are installing it during startup or running it from a small container.
 
 ## Not in v1
 
