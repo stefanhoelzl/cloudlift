@@ -22,10 +22,10 @@ const SHA256: &str = "b6cecd47f1f5c4012c490d6a975fa6135e71eb603b73793d8be6c7163e
 
 /// The published image doesn't contain Docker, unlike the ECS-optimized one that cloudlift uses
 /// on AWS. So the tests install it once and keep the result, with a small image to run.
-const PREPARED: &str = "al2023-docker-1.qcow2";
+const PREPARED: &str = "al2023-docker-2.qcow2";
 const PREPARE: &str = "#cloud-config
 runcmd:
-  - [sh, -xc, 'dnf -qy install docker && systemctl start docker && docker pull -q public.ecr.aws/docker/library/busybox:stable && sync && systemctl stop docker && rm -f /etc/docker/key.json && cloud-init clean --logs && systemctl enable docker && echo PREPARED-OK > /dev/ttyS0; systemctl poweroff']
+  - [sh, -xc, 'dnf -qy install docker zstd && systemctl start docker && docker pull -q public.ecr.aws/docker/library/busybox:stable && docker pull -q alpine/git:v2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06 && sync && systemctl stop docker && rm -f /etc/docker/key.json && cloud-init clean --logs && systemctl enable docker && echo PREPARED-OK > /dev/ttyS0; systemctl poweroff']
 ";
 
 pub struct Vm {

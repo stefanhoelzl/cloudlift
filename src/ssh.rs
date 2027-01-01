@@ -1,9 +1,15 @@
 //! SSH connection to the machine, with keys that exist only for this job.
 
+use crate::say;
 use anyhow::{Result, anyhow, bail};
 use russh::keys::{Algorithm, PrivateKey, PrivateKeyWithHashAlg, PublicKey, ssh_key::LineEnding};
 use russh::{ChannelMsg, client};
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::io::AsyncReadExt;
 
 /// One-time keys, kept in memory only.
 pub struct Keys {
@@ -30,13 +36,37 @@ impl Keys {
     }
 }
 
-struct VerifyHost(PublicKey);
+/// The local SSH agent, while the machine may use it.
+type Agent = Arc<Mutex<Option<PathBuf>>>;
 
-impl client::Handler for VerifyHost {
+struct Handler {
+    host: PublicKey,
+    agent: Agent,
+}
+
+impl client::Handler for Handler {
     type Error = russh::Error;
 
     async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
-        Ok(key.key_data() == self.0.key_data())
+        Ok(key.key_data() == self.host.key_data())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let agent = self.agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Without permission the channel is dropped, which closes it.
+        if let Some(path) = agent {
+            tokio::spawn(async move {
+                if let Ok(mut local) = tokio::net::UnixStream::connect(path).await {
+                    let mut remote = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut local, &mut remote).await;
+                }
+            });
+        }
+        Ok(())
     }
 }
 
@@ -46,7 +76,17 @@ pub enum Stream {
     Stderr,
 }
 
-pub struct Session(client::Handle<VerifyHost>);
+/// What a command reads from its standard input.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
+pub struct Session {
+    handle: client::Handle<Handler>,
+    agent: Agent,
+}
 
 impl Session {
     pub async fn connect(ip: &str, port: u16, keys: &Keys, keepalive: Duration) -> Result<Self> {
@@ -56,14 +96,15 @@ impl Session {
             nodelay: true,
             ..Default::default()
         };
-        let verify = VerifyHost(keys.host.public_key().clone());
+        let agent = Agent::default();
+        let verify = Handler { host: keys.host.public_key().clone(), agent: agent.clone() };
         let connect = async {
             let mut handle = client::connect(Arc::new(config), (ip, port), verify).await?;
             let key = PrivateKeyWithHashAlg::new(keys.client.clone(), None);
             if !handle.authenticate_publickey("ec2-user", key).await?.success() {
                 bail!("the machine refused the SSH key");
             }
-            Ok(Session(handle))
+            Ok(Session { handle, agent })
         };
         tokio::time::timeout(Duration::from_secs(10), connect)
             .await
@@ -71,20 +112,54 @@ impl Session {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.handle.is_closed()
+    }
+
+    /// Lets the machine use the local SSH agent until the returned guard is dropped.
+    pub fn lend_agent(&self, path: PathBuf) -> impl Drop + use<> {
+        struct Guard(Agent);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        *self.agent.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+        Guard(self.agent.clone())
     }
 
     /// Runs a command and returns its exit code. Fails if the connection is lost before that.
     pub async fn exec(
         &self,
         command: &str,
-        stdin: &[u8],
+        stdin: Input<'_>,
         mut output: impl AsyncFnMut(Stream, &[u8]) -> Result<()>,
     ) -> Result<u32> {
-        let mut channel = self.0.channel_open_session().await?;
+        let mut channel = self.handle.channel_open_session().await?;
+        if self.agent.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            channel.agent_forward(false).await?;
+        }
         channel.exec(true, command).await?;
-        if !stdin.is_empty() {
-            channel.data(stdin).await?;
+        match stdin {
+            Input::Bytes(b"") => {}
+            Input::Bytes(bytes) => channel.data(bytes).await?,
+            Input::File(path) => {
+                let mut file = tokio::fs::File::open(path).await?;
+                let size = file.metadata().await?.len();
+                let (mut sent, mut reported) = (0, Instant::now());
+                let mut buffer = vec![0; 1 << 18];
+                loop {
+                    let n = file.read(&mut buffer).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    channel.data(&buffer[..n]).await?;
+                    sent += n as u64;
+                    if reported.elapsed() > Duration::from_secs(15) {
+                        reported = Instant::now();
+                        say!("{}% uploaded", sent * 100 / size.max(1));
+                    }
+                }
+            }
         }
         channel.eof().await?;
         let mut code = None;

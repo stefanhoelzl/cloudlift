@@ -12,9 +12,11 @@ pub(crate) use say;
 
 mod aws;
 mod cli;
+mod git;
 mod run;
 mod settings;
 mod ssh;
+mod sync;
 
 use clap::Parser;
 

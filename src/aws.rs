@@ -123,11 +123,24 @@ impl Aws {
 
     /// All matching machines in all usable regions, cheapest first.
     pub async fn offers(&self, args: &RunArgs) -> Result<Vec<Offer>> {
-        let results =
-            join_all(self.clients.iter().map(async |(region, client)| {
-                (*region, region_offers(region, client, args).await)
-            }))
-            .await;
+        // Downloading all machine types takes long, and much larger ones are hardly ever the
+        // cheapest. So they are only considered if nothing else fits.
+        let offers = self.offers_up_to(args, Some(args.vcpu.saturating_mul(4))).await?;
+        if !offers.is_empty() {
+            return Ok(offers);
+        }
+        let offers = self.offers_up_to(args, None).await?;
+        if offers.is_empty() {
+            bail!("no spot machine matches these requirements");
+        }
+        Ok(offers)
+    }
+
+    async fn offers_up_to(&self, args: &RunArgs, vcpus: Option<u32>) -> Result<Vec<Offer>> {
+        let results = join_all(self.clients.iter().map(async |(region, client)| {
+            (*region, region_offers(region, client, args, vcpus).await)
+        }))
+        .await;
         let mut offers = Vec::new();
         let mut errors = Vec::new();
         for (region, result) in results {
@@ -148,9 +161,6 @@ impl Aws {
             }
         }
         offers.sort_by(|a, b| a.price.total_cmp(&b.price));
-        if offers.is_empty() {
-            bail!("no spot machine matches these requirements");
-        }
         Ok(offers)
     }
 
@@ -370,8 +380,10 @@ async fn region_offers(
     region: &'static str,
     client: &Client,
     args: &RunArgs,
+    vcpus: Option<u32>,
 ) -> Result<Vec<Offer>> {
-    let (types, prices) = futures::try_join!(matching_types(client, args), prices(client, args))?;
+    let (types, prices) =
+        futures::try_join!(matching_types(client, args, vcpus), prices(client, args))?;
     let offers = prices.into_iter().filter_map(|((instance_type, zone), price)| {
         let arch = *types.get(&instance_type)?;
         Some(Offer { region, zone, instance_type, arch, price })
@@ -379,7 +391,11 @@ async fn region_offers(
     Ok(offers.collect())
 }
 
-async fn matching_types(client: &Client, args: &RunArgs) -> Result<HashMap<String, Arch>> {
+async fn matching_types(
+    client: &Client,
+    args: &RunArgs,
+    vcpus: Option<u32>,
+) -> Result<HashMap<String, Arch>> {
     let mut request = client
         .describe_instance_types()
         .filters(filter("supported-usage-class", "spot"))
@@ -390,6 +406,22 @@ async fn matching_types(client: &Client, args: &RunArgs) -> Result<HashMap<Strin
     } else {
         // Burstable types can be throttled.
         request = request.filters(filter("burstable-performance-supported", "false"));
+        let arch = match args.arch {
+            Arch::X86 => "x86_64",
+            Arch::Arm => "arm64",
+        };
+        request = request.filters(filter("processor-info.supported-architecture", arch));
+        if let Some(most) = vcpus {
+            // AWS can only filter by exact sizes. These are the ones that exist, up to 128.
+            let sizes = [1, 2, 4, 6, 8, 12, 16, 24, 32, 36, 40, 48, 64, 72, 80, 96, 112, 128];
+            let sizes = sizes.iter().filter(|s| (args.vcpu..=most).contains(s));
+            let values: Vec<String> = sizes.map(|s| s.to_string()).collect();
+            if values.is_empty() {
+                return Ok(HashMap::new());
+            }
+            let f = Filter::builder().name("vcpu-info.default-vcpus").set_values(Some(values));
+            request = request.filters(f.build());
+        }
     }
     let mut pages = request.into_paginator().items().send();
     let mut types = HashMap::new();

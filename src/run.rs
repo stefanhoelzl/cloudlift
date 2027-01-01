@@ -4,16 +4,18 @@
 use crate::{
     aws::{Aws, Launch, LaunchError, Offer, POLL},
     cli::{RunArgs, resolve_command},
+    git::{self, CloneWay},
     say,
     settings::{RESULTS_ALLOWANCE, Settings},
-    ssh::{Keys, Session, Stream},
+    ssh::{Input, Keys, Session, Stream},
+    sync::Source,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use aws_sdk_ec2::types::InstanceStateName;
 use futures::FutureExt;
 use std::{
     collections::BTreeSet,
-    io::Write,
+    io::{Seek, Write},
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -31,6 +33,8 @@ const FAILED: i32 = 125;
 const TIMED_OUT: i32 = 124;
 /// How many offers to try before giving up.
 const MAX_ATTEMPTS: usize = 20;
+
+const NOTHING: Input<'static> = Input::Bytes(b"");
 
 enum Outcome {
     Finished(i32),
@@ -56,6 +60,10 @@ struct Job {
     settings: Settings,
     aws: Aws,
     keys: Keys,
+    /// The local folder, known once it has been read.
+    source: std::sync::OnceLock<Arc<Source>>,
+    /// Whether the job started, so that there can be results.
+    started: AtomicBool,
     /// Held while a launch request is under way. Cleanup waits for it, so that it can't miss a
     /// machine that AWS is just creating.
     launching: tokio::sync::Mutex<()>,
@@ -95,6 +103,8 @@ pub async fn run(args: RunArgs, env: Vec<String>) -> i32 {
         settings: Settings::load(),
         aws: Aws::connect().await,
         keys,
+        source: Default::default(),
+        started: Default::default(),
         launching: Default::default(),
         machines: Default::default(),
         regions: Default::default(),
@@ -121,10 +131,7 @@ pub async fn run(args: RunArgs, env: Vec<String>) -> i32 {
     };
     let mut code = match outcome {
         Outcome::Finished(code) => code,
-        Outcome::TimedOut => {
-            say!("timeout of {} reached", humantime::format_duration(job.args.timeout));
-            TIMED_OUT
-        }
+        Outcome::TimedOut => TIMED_OUT,
         Outcome::Stopped(code) => {
             say!("stopping");
             code
@@ -180,17 +187,47 @@ impl Job {
     }
 
     async fn execute(self: Arc<Self>) -> Result<Outcome> {
-        let (offers, ip) = futures::try_join!(
+        let scan = {
+            let (workdir, upload) = (self.args.workdir.clone(), self.args.upload.clone());
+            tokio::task::spawn_blocking(move || Source::scan(&workdir, &upload))
+        };
+        let (offers, ip, scanned) = futures::try_join!(
             self.aws.offers(&self.args),
-            public_ip(self.settings.ip_url.clone())
+            public_ip(self.settings.ip_url.clone()),
+            async { scan.await? }
         )?;
         *lock(&self.my_ip) = ip;
+        let (source, unmatched) = scanned;
+        for pattern in unmatched {
+            say!("warning: --upload {pattern} matches nothing");
+        }
+        let _ = self.source.set(Arc::new(source));
+
         let machine = self.launch(offers).await?;
         let end = machine.launched + self.args.timeout;
+        let job = async {
+            let outcome = match tokio::time::timeout_at(end.into(), self.use_machine(&machine))
+                .await
+            {
+                Ok(outcome) => outcome?,
+                Err(_) => {
+                    say!("timeout of {} reached", humantime::format_duration(self.args.timeout));
+                    Outcome::TimedOut
+                }
+            };
+            if self.started.load(Relaxed) {
+                if let Err(e) = self.bring_back(&machine, end).await {
+                    say!("error: couldn't fetch the results: {e:#}");
+                    if matches!(outcome, Outcome::Finished(0)) {
+                        return Ok(Outcome::Finished(FAILED));
+                    }
+                }
+            }
+            Ok(outcome)
+        };
         tokio::select! {
-            r = self.use_machine(&machine) => r,
+            r = job => r,
             e = self.keep_alive(&machine) => Err(e),
-            _ = tokio::time::sleep_until(end.into()) => Ok(Outcome::TimedOut),
         }
     }
 
@@ -274,18 +311,15 @@ impl Job {
         self.reset_watchdog(machine).await?;
         say!("connected after {}s", machine.launched.elapsed().as_secs());
 
-        let image = quote(&self.args.image);
-        let pulled = self.call(machine, &format!("pull {image}"), b"").await?;
-        if pulled.code != 0 {
-            bail!("couldn't get the image {}: {}", self.args.image, pulled.stderr.trim());
-        }
-        say!("image: {}", pulled.stdout.trim());
+        futures::try_join!(self.pull(machine), self.upload(machine))?;
 
-        let mut start = vec![self.args.image.clone(), self.env.len().to_string()];
+        let folder =
+            self.source()?.folder.to_str().context("the folder's name isn't valid UTF-8")?;
+        let mut start = vec![self.args.image.clone(), folder.into(), self.env.len().to_string()];
         start.extend(self.env.iter().cloned());
         start.extend(resolve_command(&self.args.command));
         let stdin: Vec<u8> = start.iter().flat_map(|s| [s.as_bytes(), b"\0"].concat()).collect();
-        let started = self.call(machine, "start", &stdin).await?;
+        let started = self.call(machine, "start", Input::Bytes(&stdin)).await?;
         match started.code {
             0 => {}
             // The command doesn't exist or can't be executed, as in a shell.
@@ -296,12 +330,192 @@ impl Job {
             _ => bail!("couldn't start the container: {}", started.stderr.trim()),
         }
 
+        self.started.store(true, Relaxed);
+
         self.stream_output(machine).await?;
-        let waited = self.call(machine, "wait", b"").await?;
+        let waited = self.call(machine, "wait", NOTHING).await?;
         let code = waited.stdout.trim().parse();
         Ok(Outcome::Finished(
             code.with_context(|| format!("couldn't read the exit code: {}", waited.stderr.trim()))?,
         ))
+    }
+
+    fn source(&self) -> Result<&Arc<Source>> {
+        self.source.get().context("the local folder wasn't read")
+    }
+
+    /// Works on the local folder in a thread of its own. This can take minutes, and meanwhile
+    /// the watchdog, the timeout and Ctrl-C must keep working.
+    async fn locally<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Source) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let source = self.source()?.clone();
+        tokio::task::spawn_blocking(move || work(&source)).await?
+    }
+
+    async fn pull(&self, machine: &Machine) -> Result<()> {
+        let pulled =
+            self.call(machine, &format!("pull {}", quote(&self.args.image)), NOTHING).await?;
+        if pulled.code != 0 {
+            bail!("couldn't get the image {}: {}", self.args.image, pulled.stderr.trim());
+        }
+        say!("image: {}", pulled.stdout.trim());
+        Ok(())
+    }
+
+    /// Recreates the local folder on the machine.
+    async fn upload(&self, machine: &Machine) -> Result<()> {
+        let source = self.source()?;
+        if source.is_repo {
+            let mut known = Vec::new();
+            if self.clone_remote(machine).await? {
+                let candidates = self.locally(Source::candidates).await?;
+                let found =
+                    self.done(machine, "known", Input::Bytes(candidates.as_bytes())).await?;
+                known = found.stdout.lines().map(String::from).collect();
+                say!("cloned the repo from its remote");
+            } else {
+                say!("the machine can't clone the repo, uploading it with its history");
+            }
+            let history = self.locally(move |s| s.history(&known)).await?;
+            self.done(machine, "history", Input::File(history.archive.path())).await?;
+        }
+        let (files, deleted) = self.locally(Source::changes).await?;
+        if !files.is_empty() {
+            let number = count(files.len(), "file");
+            let archive = self.locally(move |s| s.archive(&files)).await?;
+            let size = archive.as_file().metadata()?.len();
+            say!("uploading {number} ({} compressed)", bytes(size));
+            self.done(machine, "files", Input::File(archive.path())).await?;
+        }
+        if !deleted.is_empty() {
+            let list = git::join_nul(deleted.iter().map(|p| p.as_path()));
+            self.done(machine, "delete", Input::Bytes(&list)).await?;
+        }
+        self.done(machine, "synced", NOTHING).await?;
+        Ok(())
+    }
+
+    /// Lets the machine clone the repo: first without credentials, then with the user's own.
+    async fn clone_remote(&self, machine: &Machine) -> Result<bool> {
+        let root = self.source()?.root.clone();
+        let Some(remote) = git::remote_url(&root).and_then(|url| git::parse_remote(&url)) else {
+            return Ok(false);
+        };
+        if self.try_clone(machine, &git::anonymous_way(&remote)).await? {
+            return Ok(true);
+        }
+        match self.locally(move |s| Ok(git::private_way(&s.root, &remote))).await? {
+            Some(way) => self.try_clone(machine, &way).await,
+            None => Ok(false),
+        }
+    }
+
+    async fn try_clone(&self, machine: &Machine, way: &CloneWay) -> Result<bool> {
+        let lines = [&way.url, &way.user, &way.password, &way.ssh, &way.known_hosts];
+        if lines[..4].iter().any(|l| l.contains('\n')) {
+            return Ok(false);
+        }
+        let stdin = lines.map(String::as_str).join("\n");
+        // The agent is lent for this one command only.
+        let _agent = match std::env::var_os("SSH_AUTH_SOCK").filter(|_| !way.ssh.is_empty()) {
+            Some(path) => Some(self.session(machine).await?.lend_agent(path.into())),
+            None => None,
+        };
+        let cloned = self.call(machine, "clone", Input::Bytes(stdin.as_bytes())).await?;
+        Ok(cloned.code == 0)
+    }
+
+    /// Downloads the results as an archive, if there are any.
+    async fn fetch_results(&self, machine: &Machine) -> Result<Option<std::fs::File>> {
+        let changed = tempfile::NamedTempFile::new()?;
+        self.fetch(machine, "changed", NOTHING, changed.as_file()).await?;
+        let changed = git::paths(&std::fs::read(changed.path())?).collect();
+        let download = self.args.download.clone();
+        let (wanted, unmatched) = self.locally(move |s| s.results(changed, &download)).await?;
+        for pattern in unmatched {
+            say!("warning: --download {pattern} matches no changed file");
+        }
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let list = git::join_nul(wanted.iter().map(|p| p.as_path()));
+        let archive = tempfile::NamedTempFile::new()?;
+        self.fetch(machine, "collect", Input::Bytes(&list), archive.as_file()).await?;
+        Ok(Some(archive.reopen()?))
+    }
+
+    /// Brings the results back into the local folder. Only the download is limited in time.
+    async fn bring_back(&self, machine: &Machine, end: Instant) -> Result<()> {
+        let limit = (end + RESULTS_ALLOWANCE).into();
+        let archive = tokio::time::timeout_at(limit, self.fetch_results(machine))
+            .await
+            .map_err(|_| anyhow!("it took too long"))??;
+        let Some(archive) = archive else { return Ok(()) };
+        let applied = self.locally(move |s| s.apply(archive)).await?;
+        say!("results: {} written", count(applied.written, "file"));
+        for (path, beside) in &applied.conflicts {
+            say!(
+                "{} changed here too, the job's version is in {}",
+                path.display(),
+                beside.display()
+            );
+        }
+        for path in &applied.skipped {
+            say!("warning: couldn't write {}: a link or file is in the way", path.display());
+        }
+        Ok(())
+    }
+
+    /// Runs the machine script and writes its output into a file.
+    async fn fetch(
+        &self,
+        machine: &Machine,
+        command: &str,
+        stdin: Input<'_>,
+        mut file: &std::fs::File,
+    ) -> Result<()> {
+        loop {
+            file.set_len(0)?;
+            file.rewind()?;
+            let session = self.session(machine).await?;
+            let (mut errors, mut local_error) = (Vec::new(), None);
+            let result = session
+                .exec(&script(command), stdin, async |stream, data| {
+                    match stream {
+                        Stream::Stdout => {
+                            if let Err(e) = file.write_all(data) {
+                                local_error = Some(e);
+                                bail!("stop");
+                            }
+                        }
+                        Stream::Stderr => errors.extend_from_slice(data),
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Some(e) = local_error {
+                return Err(e.into());
+            }
+            match result {
+                Ok(0) => return Ok(()),
+                Ok(_) => bail!("{command}: {}", String::from_utf8_lossy(&errors).trim()),
+                Err(_) => sleep(Duration::from_millis(500)).await,
+            }
+        }
+    }
+
+    /// Like `call`, but any other exit code than 0 is an error.
+    async fn done(&self, machine: &Machine, command: &str, stdin: Input<'_>) -> Result<Called> {
+        let called = self.call(machine, command, stdin).await?;
+        if called.code != 0 {
+            bail!(
+                "couldn't prepare the files on the machine ({command}): {}",
+                called.stderr.trim()
+            );
+        }
+        Ok(called)
     }
 
     /// Passes the job's output on. After a lost connection it continues where it stopped.
@@ -339,7 +553,7 @@ impl Job {
             let session = self.session(machine).await?;
             let (mut out_seen, mut err_seen) = (0, 0);
             let result = session
-                .exec(&script("output"), b"", async |stream, data| {
+                .exec(&script("output"), NOTHING, async |stream, data| {
                     let (seen, done) = match stream {
                         Stream::Stdout => (&mut out_seen, &mut out_done),
                         Stream::Stderr => (&mut err_seen, &mut err_done),
@@ -388,7 +602,7 @@ impl Job {
 
     async fn reset_watchdog(&self, machine: &Machine) -> Result<()> {
         let seconds = self.settings.countdown.as_secs();
-        let r = self.call(machine, &format!("reset-watchdog {seconds}"), b"").await?;
+        let r = self.call(machine, &format!("reset-watchdog {seconds}"), NOTHING).await?;
         if r.code != 0 {
             bail!("couldn't reset the machine's watchdog: {}", r.stderr.trim());
         }
@@ -397,7 +611,7 @@ impl Job {
 
     /// Runs the machine script, and repeats it if the connection is lost. Only for commands that
     /// can be repeated.
-    async fn call(&self, machine: &Machine, command: &str, stdin: &[u8]) -> Result<Called> {
+    async fn call(&self, machine: &Machine, command: &str, stdin: Input<'_>) -> Result<Called> {
         loop {
             let session = self.session(machine).await?;
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -567,7 +781,19 @@ struct Called {
 }
 
 fn script(command: &str) -> String {
-    format!("sudo /usr/local/bin/cloudlift-machine {command}")
+    format!("sudo --preserve-env=SSH_AUTH_SOCK /usr/local/bin/cloudlift-machine {command}")
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+fn bytes(n: u64) -> String {
+    match n {
+        0..1_000_000 => format!("{} KB", n.div_ceil(1000)),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
+        _ => format!("{:.1} GB", n as f64 / 1e9),
+    }
 }
 
 fn quote(s: &str) -> String {

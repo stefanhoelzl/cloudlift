@@ -21,13 +21,15 @@ cloudlift run [options] -- <command>
 
 ## What works so far
 
-The first milestone runs a command on a machine and always deletes the machine afterwards:
+Everything in v1 is built:
 
 - choosing and launching the cheapest spot machine, with the next cheapest as fallback
 - live output, exit code, `--env`, `--image` and the timeout
 - all three cleanup layers, including reconnecting after a dropout or a change of IP address
+- file sync for plain folders and git repos: `--workdir`, `--upload`, `--download` and results
+- git credentials for private repos, over HTTPS and SSH
 
-Not built yet: file sync (`--workdir`, `--upload`, `--download`, results) and git credentials.
+Cloning a private repo was tested with virtual machines only, not on real AWS. ARM machines and the separation of jobs by the firewall haven't been tested on real AWS either.
 
 ## Requirements
 
@@ -72,14 +74,14 @@ There is one accepted gap in the first requirement, described under [No machine 
 ## Flow of a run
 
 1. **Clean up old machines.** A background thread looks in all allowed regions for cloudlift's own machines that are past their deadline and terminates them. It runs in the background so that it doesn't delay the start. A failure is only a warning. If the job ends first, cloudlift waits briefly for the cleanup.
-2. **Choose a machine.** cloudlift gets current spot prices from the official AWS API (`DescribeSpotPriceHistory`) and takes the cheapest match across the allowed regions. If there is no capacity, it tries the next cheapest.
+2. **Choose a machine.** cloudlift gets current spot prices from the official AWS API (`DescribeSpotPriceHistory`) and takes the cheapest match across the allowed regions. If there is no capacity, it tries the next cheapest. To save time, it only asks AWS for types with up to four times the requested vCPUs, and for all larger ones if none of those match.
 3. **Print the choice:** only the selected machine and its price.
 4. **Launch.** One launch request contains everything: type, disk, firewall, a `cloudlift` tag with the deadline, shutdown behaviour "terminate", and the cloud-init startup instructions. The machine therefore never exists without its tag and its watchdog instructions.
 5. **Prepare.** cloudlift connects by SSH, then prepares the code and pulls the image in parallel.
 6. **Run.** The command runs in the container with live stdout and stderr. Its exit code is passed through.
 7. **Finish.** cloudlift fetches the results, terminates the machine and verifies that it is gone. At the end it prints a price summary.
 
-On real AWS, a command in `ubuntu:latest` started about 38 seconds after `cloudlift run`: about 16 seconds until the launch, most of it for the price lookup, 14 until SSH was ready, and the rest for pulling the image and starting the container. Large images and file sync take longer.
+On real AWS, a command in `ubuntu:latest` started about 38 seconds after `cloudlift run`, and so did one in a small repo with uncommitted changes: about 13 to 16 seconds until the launch, most of it for the price lookup, 14 until SSH was ready, and the rest for files, image and container. Large images and uploads take longer.
 
 ### Timeout and exit codes
 
@@ -124,19 +126,23 @@ The sync happens on the machine, in `/work`. That folder is bind-mounted into th
 
 - **Repo with a remote, public or private:** the machine clones from the remote, which saves uploading what is already there. cloudlift then recreates the local repo faithfully, because jobs may need real history:
   - full history
-  - unpushed commits as real commits, for example through a git bundle
+  - unpushed commits as real commits, with the same commit IDs
   - uncommitted changes and untracked files on top
   - deletions applied
+  - branches, tags and remotes as they are locally, without passwords in the remote addresses
+  - what is staged is not preserved: those changes arrive as uncommitted ones
 - **Clone not possible:** if the clone fails, for example because the git server is only reachable through a VPN, or the repo has no remote, cloudlift uploads the repo with its full history from the laptop. The rest works the same way.
+- **Subfolder of a repo:** cloudlift syncs the whole repo and runs the command in that subfolder, because builds often need files from elsewhere in the repo (proposed).
+- **Submodules and repos inside the folder:** their files are uploaded, but not their history (proposed).
 - **No repo:** cloudlift uploads the folder without gitignored files.
 - **No scan for secrets:** cloudlift doesn't search the files for AWS keys. What is in the user's folder is the user's choice.
 
 ### Git credentials for private repos
 
-The machine uses the user's local git credentials for the clone only. The clone finishes before the job starts, so the job never sees them.
+The machine first tries to clone without credentials. Only if that fails, it uses the user's local git credentials, and only for the clone. The clone finishes before the job starts, so the job never sees them.
 
-- **SSH remotes:** cloudlift forwards the local SSH agent during the clone. The key never leaves the laptop.
-- **HTTPS remotes:** cloudlift asks the local git for the token and passes it to the clone through the SSH connection. It is kept in memory and never written to the machine's disk.
+- **SSH remotes:** cloudlift forwards the local SSH agent during the clone. The key never leaves the laptop. The machine accepts only the git server's key that the laptop already knows. Without an agent or a known key, cloudlift uploads the repo instead.
+- **HTTPS remotes:** cloudlift asks the local git for the token, without prompting the user, and passes it to the clone through the SSH connection. It is kept in memory and never written to the machine's disk.
 
 Remaining risk: an HTTPS token, which often covers all of the user's repos, is briefly on the machine.
 
@@ -144,7 +150,9 @@ Remaining risk: an HTTPS token, which often covers all of the user's repos, is b
 
 - New and changed files come back. Gitignored ones come back only with `--download`.
 - Local files are never deleted.
-- A file the user edited in the meantime is never overwritten. The job's version is saved next to it.
+- A file the user edited in the meantime is never overwritten. The job's version is saved next to it, as `name.cloudlift`. The same applies to files the user created or deleted in the meantime.
+- Deletions and commits that the job makes stay on the machine. Files it changed come back, but nothing inside `.git` does.
+- If fetching the results fails after a successful command, the exit code is 125 (proposed).
 
 ### Transfer format
 
@@ -215,7 +223,7 @@ That is accepted: the machine is single-use, holds no AWS credentials unless the
 ## Technology
 
 - **Local:** one Rust binary. The only other requirement is `git`. SSH comes from a library (`russh`), archives use `tar` and `zstd`, and AWS calls use the official AWS SDK for Rust.
-- **On the machine:** Linux with Docker and git, driven by a small shell script. There is no agent of our own.
+- **On the machine:** Linux with Docker, driven by a small shell script. git runs from a small container (`alpine/git`, fixed to one version), because the machine image doesn't contain it. On real AWS, pulling it took about 4 seconds and installing git about 25. There is no agent of our own.
 - **Machine image:** Amazon's ECS-optimized image of Amazon Linux 2023, because it already contains Docker. In the spike, installing Docker and git on the standard image took about a minute.
 - **No S3:** everything goes directly between laptop and machine.
 
@@ -251,7 +259,7 @@ Turn the watchdog spike into the first permanent machine test. Cleanup tests com
 
 ## Open questions
 
-- How does git get onto the machine quickly? The chosen machine image doesn't contain it. Options are installing it during startup or running it from a small container.
+None at the moment. Points marked (proposed) still need a confirmation.
 
 ## Not in v1
 

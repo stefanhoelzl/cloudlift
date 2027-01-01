@@ -31,11 +31,13 @@ cloudlift runs a compute-heavy command on a short-lived AWS spot machine as if i
 src/run.rs      one run from start to end, including cleanup
 src/aws.rs      everything that talks to AWS
 src/ssh.rs      the SSH connection and the one-time keys
+src/sync.rs     which files go up, and how results come back
+src/git.rs      calls to the local git, and credentials for the clone
 src/cli.rs      the command line
 src/settings.rs fixed values, and overrides for tests
 machine/        cloud-init instructions and the shell script for the machine
 tests/          tests that run the real binary
-tests/support/  the test helper: a fake AWS and virtual machines
+tests/support/  the test helper: a fake AWS, git servers and virtual machines
 ```
 
 Keep AWS-specific code separate from the rest, because other providers may follow.
@@ -43,7 +45,7 @@ Keep AWS-specific code separate from the rest, because other providers may follo
 ## Tests
 
 1. **Fast:** `cargo test` runs the real binary against a fake AWS.
-2. **Machine:** `cargo test --test machine -- --ignored` starts real virtual machines. It needs KVM, QEMU, `mkfs.vfat` and `mcopy`. The first run downloads about 1.6 GB and prepares an image in `~/.cache/cloudlift-test`.
+2. **Machine:** `cargo test --test machine --test sync -- --ignored` starts real virtual machines. It needs KVM, QEMU, `mkfs.vfat` and `mcopy`. The first run downloads about 1.6 GB and prepares an image in `~/.cache/cloudlift-test`.
 3. **Real AWS:** not automated yet.
 
 The first build takes several minutes and about 4 GB of memory, because the AWS library is large.

@@ -53,6 +53,18 @@ pub struct RunArgs {
     #[arg(long, default_value = "30m", value_parser = parse_timeout)]
     pub timeout: Duration,
 
+    /// Folder to sync and run in
+    #[arg(long, value_name = "PATH", default_value = ".")]
+    pub workdir: std::path::PathBuf,
+
+    /// Also upload gitignored files that match this gitignore-style pattern
+    #[arg(long, value_name = "PATTERN")]
+    pub upload: Vec<String>,
+
+    /// Also bring back gitignored results that match this gitignore-style pattern
+    #[arg(long, value_name = "PATTERN")]
+    pub download: Vec<String>,
+
     /// Environment variable for the job; without a value it is taken from the local shell
     #[arg(long, value_name = "VAR[=VALUE]")]
     pub env: Vec<String>,
