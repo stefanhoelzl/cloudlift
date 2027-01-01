@@ -41,7 +41,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--vcpu <n>` | 2 | Minimum number of vCPUs, not physical cores. |
-| `--memory <GB>` | 4 (proposed) | Minimum memory. |
+| `--memory <GB>` | 4 | Minimum memory. The smallest current non-burstable types with 2 vCPUs have 4 GB (unverified). |
 | `--arch x86\|arm` | `x86` | CPU architecture. |
 | `--instance <type>` | none | Exact instance type. Cannot be combined with `--vcpu`, `--memory` or `--arch`. |
 | `--disk <GB>` | 50 | Disk size. |
