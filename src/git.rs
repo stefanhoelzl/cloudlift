@@ -34,7 +34,7 @@ pub fn run(c: &mut Command, input: &[u8], accepted: &[i32]) -> Result<Vec<u8>> {
     let out = child.wait_with_output()?;
     let _ = writer.join();
     if !out.status.code().is_some_and(|code| accepted.contains(&code)) {
-        let what = c.get_args().skip(2).next().unwrap_or_default().display().to_string();
+        let what = c.get_args().nth(2).unwrap_or_default().display().to_string();
         bail!("git {what} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(out.stdout)
