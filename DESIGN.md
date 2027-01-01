@@ -1,6 +1,6 @@
 # cloudlift design
 
-Status: concept. Nothing is implemented yet.
+Status: in development. See [What works so far](#what-works-so-far).
 
 Statements without a marker are decided. Two markers show what is not:
 
@@ -18,6 +18,16 @@ cloudlift run [options] -- <command>
 ```
 
 `run` is an explicit subcommand so that more commands can be added later. It is the only command in v1. A `ps` command was considered and dropped.
+
+## What works so far
+
+The first milestone runs a command on a machine and always deletes the machine afterwards:
+
+- choosing and launching the cheapest spot machine, with the next cheapest as fallback
+- live output, exit code, `--env`, `--image` and the timeout
+- all three cleanup layers, including reconnecting after a dropout or a change of IP address
+
+Not built yet: file sync (`--workdir`, `--upload`, `--download`, results), git credentials, and the restart after a spot interruption. An interruption is reported as an error for now.
 
 ## Requirements
 
@@ -45,15 +55,16 @@ There is one accepted gap in the first requirement, described under [No machine 
 | `--memory <GB>` | 4 | Minimum memory. The smallest current non-burstable types with 2 vCPUs have 4 GB. Some old types have slightly less, but were not cheaper than the best offers elsewhere when checked. |
 | `--arch x86\|arm` | `x86` | CPU architecture. |
 | `--instance <type>` | none | Exact instance type. Cannot be combined with `--vcpu`, `--memory` or `--arch`. |
-| `--disk <GB>` | 50 | Disk size. |
+| `--disk <GB>` | 50 | Disk size, at least 30. |
 | `--image <image>` | `ubuntu:latest` | Any Linux Docker image. |
-| `--timeout <duration>` | `30m` | Time limit from launch: covers startup, upload and the command. See [Timeout and exit codes](#timeout-and-exit-codes). |
+| `--timeout <duration>` | `30m` | Time limit from launch: covers startup, upload and the command. At most 7 days. See [Timeout and exit codes](#timeout-and-exit-codes). |
 | `--workdir <path>` | current folder | Folder to sync and run in. |
 | `--env VAR=VALUE`, `--env VAR` | none | Environment variable for the job. Repeatable. |
 | `--upload <pattern>` | none | Adds gitignored files to the upload. Repeatable. |
 | `--download <pattern>` | none | Adds gitignored files to the results. Repeatable. |
 
 - **Machine size:** older machine generations are allowed, because they can be the cheapest match.
+- **Command:** it runs directly, without a shell, and replaces the image's entrypoint (proposed). For pipes or `&&`, use `sh -c '...'`.
 - **Image:** `ubuntu:latest` is the current long-term release. It contains almost no tools, so real jobs usually need their own image. cloudlift prints the exact image used, because a tag like `latest` changes over time.
 - **Environment:** `--env VAR` takes the value from the local shell and is an error if the variable isn't set there. cloudlift checks this before it launches a machine. Values are never printed. AWS keys are not blocked here, because passing one is an explicit choice (requirement 4).
 - **Patterns:** `--upload` and `--download` use gitignore-style patterns and are independent of each other. A pattern that matches nothing causes a warning.
@@ -85,6 +96,7 @@ The 10 minutes are a fixed allowance for fetching results. Without it, a job tha
 | Command finishes | fetched | the command's own |
 | Timeout | partial results fetched | 124, as with the `timeout` command |
 | Ctrl-C | not fetched, the machine is deleted right away | 130 |
+| cloudlift itself fails | none | 125, as with `docker run` (proposed) |
 
 Accepted downsides: a slow upload leaves less time for the command, and results that take longer than the allowance are lost.
 
@@ -152,7 +164,7 @@ A spike on real AWS confirmed the watchdog, with one spot machine each from two 
 
 - A systemd timer started in `bootcmd` was active about 5 to 8 seconds after the kernel started. Resetting it over SSH also worked.
 - When it ran out, both machines shut themselves down. AWS reported them as terminated, and their disks were gone seconds later.
-- On one machine, AWS reported the shutdown only about 90 seconds after the countdown ended. systemd timers may fire up to a minute late by default, so the timer needs `AccuracySec=1s`. Services that stop slowly can delay a shutdown too, so a forced power-off should be considered (unverified).
+- On one machine, AWS reported the shutdown only about 90 seconds after the countdown ended. systemd timers may fire up to a minute late by default, and slow services can delay a shutdown. So the timer now uses `AccuracySec=1s`, and the machine powers off at once without stopping services first.
 
 The containers' memory limit is slightly below the machine's total, also for containers the job starts itself. A job then can't easily freeze the machine.
 

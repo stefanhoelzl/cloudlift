@@ -1,0 +1,13 @@
+#cloud-config
+# Startup instructions for the machine. cloudlift fills in the @PLACEHOLDERS@.
+# bootcmd is the earliest step. The watchdog comes first, so that nothing else can prevent it.
+# A double --force powers off at once: no stuck service can delay it, and the disk is deleted anyway.
+bootcmd:
+  - [systemd-run, --no-block, --unit=cloudlift-watchdog, "--on-active=@STARTUP_COUNTDOWN@", --timer-property=AccuracySec=1s, --timer-property=DefaultDependencies=no, --property=DefaultDependencies=no, systemctl, poweroff, --force, --force]
+  - [sh, -c, "echo @MACHINE_SCRIPT@ | base64 -d > /usr/local/bin/cloudlift-machine && chmod 755 /usr/local/bin/cloudlift-machine && /usr/local/bin/cloudlift-machine setup"]
+ssh_deletekeys: true
+ssh_authorized_keys: ["@CLIENT_PUBLIC_KEY@"]
+ssh_keys:
+  ed25519_private: |
+@HOST_PRIVATE_KEY@
+  ed25519_public: @HOST_PUBLIC_KEY@

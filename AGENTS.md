@@ -2,7 +2,7 @@
 
 cloudlift runs a compute-heavy command on a short-lived AWS spot machine as if it were local: files go up, output streams live, results come back, the machine is deleted.
 
-**Status: concept only.** There is no code yet, and no build or test commands. Don't start implementing until the user says so.
+**Status: in development.** DESIGN.md lists what works so far.
 
 ## Read first
 
@@ -25,22 +25,27 @@ cloudlift runs a compute-heavy command on a short-lived AWS spot machine as if i
 - **This repo is public.** No personal details, account IDs, credentials or names of private projects in files, tests or commit messages.
 - **Real AWS costs money.** Run tests against it only when the user asks.
 
-## Planned layout
-
-Nothing here exists yet, and the names may change:
+## Layout
 
 ```
-src/        the Rust binary: command line, AWS, SSH, file sync
-machine/    cloud-init instructions and the shell script for the machine
-tests/      tests that run the real binary, and the test helper
+src/run.rs      one run from start to end, including cleanup
+src/aws.rs      everything that talks to AWS
+src/ssh.rs      the SSH connection and the one-time keys
+src/cli.rs      the command line
+src/settings.rs fixed values, and overrides for tests
+machine/        cloud-init instructions and the shell script for the machine
+tests/          tests that run the real binary
+tests/support/  the test helper: a fake AWS and virtual machines
 ```
 
 Keep AWS-specific code separate from the rest, because other providers may follow.
 
-## Planned test levels
+## Tests
 
-1. **Fast:** the real binary against a mocked AWS (`winterbaume`).
-2. **Machine:** the same helper, with real QEMU virtual machines.
-3. **Real AWS:** a few tests, started by hand.
+1. **Fast:** `cargo test` runs the real binary against a fake AWS.
+2. **Machine:** `cargo test --test machine -- --ignored` starts real virtual machines. It needs KVM, QEMU, `mkfs.vfat` and `mcopy`. The first run downloads about 1.6 GB and prepares an image in `~/.cache/cloudlift-test`.
+3. **Real AWS:** not automated yet.
+
+The first build takes several minutes and about 4 GB of memory, because the AWS library is large.
 
 Test what the user sees: output, exit code, files and leftover machines. Every test ends by checking that no machine is left. Write cleanup tests first.
