@@ -229,3 +229,39 @@ fn a_repo_that_cannot_be_cloned_is_uploaded_and_runs_in_its_subfolder() {
     assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), before);
     aws.assert_nothing_left();
 }
+
+/// A folder with a gitignored file `big` that doesn't compress. 30 MB are enough to fill the
+/// SSH library's queue if nobody reads from the connection during the upload.
+fn folder_with_big_file() -> TempDir {
+    let dir = folder(&[(".gitignore", "big\n")]);
+    let mut big = vec![0; 30_000_000];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut big);
+    fs::write(dir.path().join("big"), big).unwrap();
+    dir
+}
+
+#[test]
+#[ignore = "needs KVM"]
+fn a_large_upload_arrives_complete() {
+    let aws = FakeAws::with_vms();
+    let dir = folder_with_big_file();
+    let local = Command::new("sha256sum").arg("big").current_dir(dir.path()).output().unwrap();
+    let options = ["--upload", "big", "--timeout", "120s"];
+    let out = cloudlift(&aws, dir.path(), BUSYBOX, &options, "sha256sum big").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), stdout(&local), "{}", stderr(&out));
+    aws.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "needs KVM"]
+fn a_failure_on_the_machine_ends_the_upload() {
+    let aws = FakeAws::with_vms();
+    aws.fail_unpacking();
+    let dir = folder_with_big_file();
+    let options = ["--upload", "big", "--timeout", "120s"];
+    let out = cloudlift(&aws, dir.path(), BUSYBOX, &options, "true").output().unwrap();
+    assert_eq!(out.status.code(), Some(125), "{}", stderr(&out));
+    assert!(stderr(&out).contains("unpacking failed"), "{}", stderr(&out));
+    aws.assert_nothing_left();
+}

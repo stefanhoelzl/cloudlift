@@ -28,6 +28,10 @@ runcmd:
   - [sh, -xc, 'dnf -qy install docker zstd && systemctl start docker && docker pull -q public.ecr.aws/docker/library/busybox:stable && docker pull -q alpine/git:v2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06 && sync && systemctl stop docker && rm -f /etc/docker/key.json && cloud-init clean --logs && systemctl enable docker && echo PREPARED-OK > /dev/ttyS0; systemctl poweroff']
 ";
 
+/// One more startup step: the machine script reads only the start of the uploaded files and fails.
+const FAIL_UNPACKING: &str = r#"  - [sed, -i, 's/^files)$/files) head -c 1000000 > \/dev\/null; echo "unpacking failed" >\&2; exit 3/', /usr/local/bin/cloudlift-machine]
+ssh_deletekeys:"#;
+
 pub struct Vm {
     pub ip: String,
     dir: PathBuf,
@@ -147,7 +151,7 @@ pub fn prepare_image() {
 }
 
 impl Vm {
-    pub fn boot(user_data: &str) -> Self {
+    pub fn boot(user_data: &str, fail_unpacking: bool) -> Self {
         // Every machine gets its own local address, so that all can use the same SSH port.
         static NEXT: AtomicU8 = AtomicU8::new(0);
         let n = NEXT.fetch_add(1, SeqCst);
@@ -159,7 +163,11 @@ impl Vm {
         );
         let dir = std::env::temp_dir().join(format!("cloudlift-vm-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        write_seed(&dir, &BASE64_STANDARD.decode(user_data).unwrap());
+        let mut user_data = String::from_utf8(BASE64_STANDARD.decode(user_data).unwrap()).unwrap();
+        if fail_unpacking {
+            user_data = user_data.replacen("ssh_deletekeys:", FAIL_UNPACKING, 1);
+        }
+        write_seed(&dir, user_data.as_bytes());
         let disk = dir.join("disk.qcow2");
         overlay(&cache_dir().join(PREPARED), &disk);
         let child = qemu(&dir, &disk, &format!("user,id=n,hostfwd=tcp:{ip}:{SSH_PORT}-:22"));

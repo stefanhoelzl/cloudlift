@@ -52,6 +52,8 @@ struct Behaviour {
     lose_launch_answer: bool,
     /// Seconds a launch request takes.
     slow_launch: u64,
+    /// The machine stops reading uploaded files early and fails.
+    fail_unpacking: bool,
     /// Start a real machine on launch.
     vms: bool,
     /// Machines have no address yet, so cloudlift can't connect.
@@ -229,17 +231,17 @@ impl State {
         params: Params,
         body: Bytes,
     ) -> MockResponse {
-        let (slow, lose, vms) = {
+        let (slow, lose, vms, fail_unpacking) = {
             let b = self.behaviour.lock().unwrap();
             if b.no_capacity.contains(params["InstanceType"].as_str()) {
                 return error("InsufficientInstanceCapacity", "no capacity (fake)", 400);
             }
-            (b.slow_launch, b.lose_launch_answer, b.vms)
+            (b.slow_launch, b.lose_launch_answer, b.vms, b.fail_unpacking)
         };
         let r = self.winterbaume(&region, body).await;
         let xml = String::from_utf8(r.body.to_vec()).unwrap();
         let id = texts(&xml, "<instanceId>")[0].to_string();
-        let vm = vms.then(|| vm::Vm::boot(&params["UserData"]));
+        let vm = vms.then(|| vm::Vm::boot(&params["UserData"], fail_unpacking));
         if let Some(vm) = &vm {
             // A machine that powers off is terminated, as with shutdown behaviour "terminate".
             let (ended, state, id) = (vm.ended(), self.clone(), id.clone());
@@ -343,6 +345,9 @@ impl FakeAws {
     }
     pub fn slow_launch(&self, seconds: u64) {
         self.set(|b| b.slow_launch = seconds);
+    }
+    pub fn fail_unpacking(&self) {
+        self.set(|b| b.fail_unpacking = true);
     }
     pub fn hide_addresses(&self, hide: bool) {
         self.set(|b| b.hide_addresses = hide);
