@@ -19,32 +19,18 @@ env:
   RUST_VERSION: 1.88.0
 
 jobs:
-  clippy:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  # One job, so that clippy and all tests share what they compile.
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST_VERSION --profile minimal --component clippy && rustup default $RUST_VERSION
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets -- -D warnings
-
-  test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST_VERSION --profile minimal && rustup default $RUST_VERSION
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
-
-  # The tests with real virtual machines. They never use AWS.
-  machine-test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST_VERSION --profile minimal && rustup default $RUST_VERSION
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !cancelled() }}
+      # The tests with real virtual machines. They never use AWS.
       - name: Install QEMU and allow access to KVM
         run: |
           sudo apt-get update
@@ -57,7 +43,9 @@ jobs:
           key: vm-image-${{ hashFiles('tests/support/vm.rs') }}
       - run: cargo test --locked --no-fail-fast --test machine --test sync -- --ignored
 
+  # Shares nothing with the other job, because a release build compiles everything differently.
   build:
+    # Older than the other job on purpose: the program also runs on newer systems, not on older ones.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
