@@ -22,7 +22,7 @@ cloudlift run [options] -- <command>
 ## Requirements
 
 1. When a job finishes or times out, no instance may be left over.
-2. Jobs must not be able to reach other AWS resources, for example through AWS keys leaked on the machine.
+2. Jobs must not be able to reach other AWS resources, for example through AWS keys leaked on the machine. This is about credentials that cloudlift or the machine would bring along, not about the contents of the user's own files.
 3. Jobs must not be able to reach each other.
 4. Whatever the user passes explicitly is allowed, including secrets and AWS keys.
 5. Other cloud providers must be possible later. v1 supports AWS spot instances only.
@@ -40,8 +40,8 @@ There is one accepted gap in the first requirement, described under [No machine 
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--vcpu <n>` | 8 (proposed) | Minimum number of vCPUs, not physical cores. |
-| `--memory <GB>` | 16 (proposed) | Minimum memory. |
+| `--vcpu <n>` | 2 | Minimum number of vCPUs, not physical cores. |
+| `--memory <GB>` | 4 (proposed) | Minimum memory. |
 | `--arch x86\|arm` | `x86` | CPU architecture. |
 | `--instance <type>` | none | Exact instance type. Cannot be combined with `--vcpu`, `--memory` or `--arch`. |
 | `--disk <GB>` | 50 | Disk size. |
@@ -54,18 +54,18 @@ There is one accepted gap in the first requirement, described under [No machine 
 
 - **Machine size:** older machine generations are allowed, because they can be the cheapest match.
 - **Image:** `ubuntu:latest` is the current long-term release. It contains almost no tools, so real jobs usually need their own image. cloudlift prints the exact image used, because a tag like `latest` changes over time.
-- **Environment:** `--env VAR` takes the value from the local shell and is an error if the variable isn't set there (proposed). Values are never printed. AWS keys are not blocked here, because passing one is an explicit choice (requirement 4).
-- **Patterns:** `--upload` and `--download` use gitignore-style patterns and are independent of each other. A pattern that matches nothing causes a warning (proposed).
+- **Environment:** `--env VAR` takes the value from the local shell and is an error if the variable isn't set there. cloudlift checks this before it launches a machine. Values are never printed. AWS keys are not blocked here, because passing one is an explicit choice (requirement 4).
+- **Patterns:** `--upload` and `--download` use gitignore-style patterns and are independent of each other. A pattern that matches nothing causes a warning.
 
 ## Flow of a run
 
 1. **Clean up old machines.** A background thread looks in all allowed regions for cloudlift's own machines that are past their deadline and terminates them. It runs in the background so that it doesn't delay the start. A failure is only a warning. If the job ends first, cloudlift waits briefly for the cleanup.
 2. **Choose a machine.** cloudlift gets current spot prices from the official AWS API (`DescribeSpotPriceHistory`) and takes the cheapest match across the allowed regions. If there is no capacity, it tries the next cheapest.
-3. **Print the choice:** the machine, its price and a few alternatives (proposed).
+3. **Print the choice:** only the selected machine and its price.
 4. **Launch.** One launch request contains everything: type, disk, firewall, a `cloudlift` tag with the deadline, shutdown behaviour "terminate", and the cloud-init startup instructions. The machine therefore never exists without its tag and its watchdog instructions.
 5. **Prepare.** cloudlift connects by SSH, then prepares the code and pulls the image in parallel.
 6. **Run.** The command runs in the container with live stdout and stderr. Its exit code is passed through.
-7. **Finish.** cloudlift fetches the results, terminates the machine and verifies that it is gone.
+7. **Finish.** cloudlift fetches the results, terminates the machine and verifies that it is gone. At the end it prints a price summary.
 
 Startup is a guess so far: about one minute until the command starts, up to two with large images (unverified).
 
@@ -111,7 +111,7 @@ The sync happens on the machine, in `/work`. That folder is bind-mounted into th
   - deletions applied
 - **Clone not possible:** if the clone fails, for example because the git server is only reachable through a VPN, or the repo has no remote, cloudlift uploads the repo with its full history from the laptop. The rest works the same way.
 - **No repo:** cloudlift uploads the folder without gitignored files.
-- **AWS keys in files:** if a file that would be uploaded automatically contains an AWS key, cloudlift stops and names the file. Naming it with `--upload` counts as confirmation. (proposed)
+- **No scan for secrets:** cloudlift doesn't search the files for AWS keys. What is in the user's folder is the user's choice.
 
 ### Git credentials for private repos
 
@@ -152,7 +152,7 @@ Two parts of the watchdog need proof before anyone relies on them:
 Two measures make failures less likely:
 
 - The containers' memory limit is slightly below the machine's total, also for containers the job starts itself. A job then can't easily freeze the machine.
-- cloudlift keeps the laptop from sleeping while a job runs (proposed).
+- cloudlift keeps the laptop from sleeping while a job runs (proposed). On Linux it holds a systemd-logind sleep lock, requested over D-Bus. The system releases the lock when cloudlift exits, even after a crash. If the lock isn't available, cloudlift only prints a warning. Closing the lid still puts the laptop to sleep with systemd's default settings. How this behaves on common desktops is not tested (unverified).
 
 ### Accepted limits
 
