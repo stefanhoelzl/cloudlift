@@ -54,6 +54,8 @@ struct Behaviour {
     slow_launch: u64,
     /// Start a real machine on launch.
     vms: bool,
+    /// Machines have no address yet, so cloudlift can't connect.
+    hide_addresses: bool,
     public_ip: String,
     /// A bare repo that is served under /repo.git, and the password it needs.
     repo: Option<(PathBuf, Option<String>)>,
@@ -129,6 +131,9 @@ impl State {
             "RunInstances" => self.run_instances(region, params, body).await,
             "DescribeInstances" => {
                 let mut r = self.winterbaume(&region, body).await;
+                if self.behaviour.lock().unwrap().hide_addresses {
+                    return r;
+                }
                 let mut xml = String::from_utf8(r.body.to_vec()).unwrap();
                 for (id, vm) in self.machines.lock().unwrap().iter() {
                     // Without a machine behind it, nothing answers on this address.
@@ -338,6 +343,9 @@ impl FakeAws {
     }
     pub fn slow_launch(&self, seconds: u64) {
         self.set(|b| b.slow_launch = seconds);
+    }
+    pub fn hide_addresses(&self, hide: bool) {
+        self.set(|b| b.hide_addresses = hide);
     }
     pub fn change_public_ip(&self, ip: &str) {
         self.set(|b| b.public_ip = ip.into());

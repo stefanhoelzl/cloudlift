@@ -75,6 +75,8 @@ struct Job {
     /// Whether the machine was connected before, and whether that connection is lost.
     connected_once: AtomicBool,
     lost: AtomicBool,
+    /// When the machine's watchdog was last reset, which is also the machine's last answer.
+    last_reset: Mutex<Option<Instant>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -120,6 +122,7 @@ pub async fn run(args: RunArgs, env: Vec<String>) -> i32 {
         session: Default::default(),
         connected_once: Default::default(),
         lost: Default::default(),
+        last_reset: Default::default(),
     });
 
     let old_machines = tokio::spawn({
@@ -588,19 +591,17 @@ impl Job {
     /// Keeps the machine's watchdog from running out. Returns only when the machine is lost.
     async fn keep_alive(&self, machine: &Machine) -> anyhow::Error {
         let interval = self.settings.reset_interval;
-        // Until the first contact, the machine has its longer startup countdown.
-        let mut limit = self.longest_countdown();
-        let mut last_answer = Instant::now();
+        let start = Instant::now();
         loop {
-            let reset = timeout(interval, self.reset_watchdog(machine)).await;
-            match reset {
-                Ok(Ok(())) => {
-                    last_answer = Instant::now();
-                    limit = self.settings.countdown;
-                }
-                Ok(Err(e)) => return e,
-                Err(_) => {}
+            if let Ok(Err(e)) = timeout(interval, self.reset_watchdog(machine)).await {
+                return e;
             }
+            // Until the first contact, the machine has its longer startup countdown. The first
+            // contact can also be the reset in `use_machine`.
+            let (last_answer, limit) = match *lock(&self.last_reset) {
+                Some(at) => (at, self.settings.countdown),
+                None => (start, self.longest_countdown()),
+            };
             if last_answer.elapsed() >= limit {
                 return anyhow!("the machine hasn't answered for {}s", limit.as_secs());
             }
@@ -614,6 +615,7 @@ impl Job {
         if r.code != 0 {
             bail!("couldn't reset the machine's watchdog: {}", r.stderr.trim());
         }
+        *lock(&self.last_reset) = Some(Instant::now());
         Ok(())
     }
 
