@@ -29,7 +29,7 @@ Everything in v1 is built:
 - file sync for plain folders and git repos: `--workdir`, `--upload`, `--download` and results
 - git credentials for private repos, over HTTPS and SSH
 
-Cloning a private repo was tested with virtual machines only, not on real AWS. ARM machines and the separation of jobs by the firewall haven't been tested on real AWS either.
+These were also confirmed on real AWS: cloning a private repo over HTTPS, ARM machines, falling back to the next machine when there is no capacity, and that two parallel jobs in the same network can't reach each other. Cloning over SSH was tested with virtual machines only.
 
 ## Requirements
 
@@ -66,7 +66,7 @@ There is one accepted gap in the first requirement, described under [No machine 
 | `--download <pattern>` | none | Adds gitignored files to the results. Repeatable. |
 
 - **Machine size:** older machine generations are allowed, because they can be the cheapest match.
-- **Command:** several arguments run exactly as typed, without a shell. A single quoted argument that contains spaces or characters such as `&&`, `|` or `$` runs through `sh`, for example `cloudlift run -- 'make && make test'`. The command replaces the image's entrypoint (proposed).
+- **Command:** several arguments run exactly as typed, without a shell. A single quoted argument that contains spaces or characters such as `&&`, `|` or `$` runs through `sh`, for example `cloudlift run -- 'make && make test'`. The command replaces the image's entrypoint.
 - **Image:** `ubuntu:latest` is the current long-term release. It contains almost no tools, so real jobs usually need their own image. cloudlift prints the exact image used, because a tag like `latest` changes over time.
 - **Environment:** `--env VAR` takes the value from the local shell and is an error if the variable isn't set there. cloudlift checks this before it launches a machine. Values are never printed. AWS keys are not blocked here, because passing one is an explicit choice (requirement 4).
 - **Patterns:** `--upload` and `--download` use gitignore-style patterns and are independent of each other. A pattern that matches nothing causes a warning.
@@ -98,13 +98,13 @@ The 10 minutes are a fixed allowance for fetching results. Without it, a job tha
 | Command finishes | fetched | the command's own |
 | Timeout | partial results fetched | 124, as with the `timeout` command |
 | Ctrl-C | not fetched, the machine is deleted right away | 130 |
-| cloudlift itself fails | none | 125, as with `docker run` (proposed) |
+| cloudlift itself fails | none | 125, as with `docker run` |
 
 Accepted downsides: a slow upload leaves less time for the command, and results that take longer than the allowance are lost.
 
 ### Regions and machine types
 
-The allowed regions are all AWS regions in the EU: eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1 and eu-west-3. cloudlift uses only those that are enabled in the account. An organization policy can block a region that AWS lists as enabled, so cloudlift skips regions that deny access and prints a warning (proposed).
+The allowed regions are all AWS regions in the EU: eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1 and eu-west-3. cloudlift uses only those that are enabled in the account. An organization policy can block a region that AWS lists as enabled, so cloudlift skips regions that deny access and prints a warning.
 
 - They keep code in the EU. eu-west-2 (London) and eu-central-2 (Zurich) are left out because they are not in the EU.
 - Spot prices change, so cloudlift doesn't rely on a fixed list of cheap regions. More regions also mean more chances to find free capacity.
@@ -259,7 +259,7 @@ Turn the watchdog spike into the first permanent machine test. Cleanup tests com
 
 ## Open questions
 
-None at the moment. Points marked (proposed) still need a confirmation.
+None at the moment.
 
 ## Not in v1
 
