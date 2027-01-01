@@ -1,0 +1,36 @@
+# A GitHub runner to work on over SSH. Same setup as the `check` job in .github/workflows/ci.yml:
+# keep the two in step. The workflow is generated from this file, so never edit it by hand.
+name: linux
+runs-on: ubuntu-26.04
+stop-after: 120
+idle-timeout: 30
+env:
+  # Same values as in ci.yml, because they are part of the key of the Rust cache.
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.88.0
+steps:
+  - run: rustup toolchain install $RUST_VERSION --profile minimal --component clippy --component rustfmt && rustup default $RUST_VERSION
+  # Reads the cache of the `check` job, but never writes to it.
+  - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    with:
+      shared-key: check
+      save-if: false
+  - name: Install QEMU and allow access to KVM
+    run: |
+      sudo apt-get update
+      sudo apt-get install --yes --no-install-recommends qemu-system-x86 qemu-utils dosfstools mtools
+      sudo chmod 666 /dev/kvm
+  - name: Restore the image of the virtual machines
+    uses: actions/cache/restore@v6
+    with:
+      path: ~/.cache/cloudlift-test
+      key: vm-image-${{ hashFiles('tests/support/vm.rs') }}
+  # An SSH command doesn't get the PATH of the steps, so cargo would be missing. Ubuntu's ~/.bashrc
+  # returns early in such a shell, so this goes on its first line. It must print nothing: output breaks rsync.
+  - name: Set the PATH for SSH commands
+    run: |
+      printf 'export PATH=%q\n' "$PATH" > "$HOME/.ssh-runner-env"
+      sed -i '1i . "$HOME/.ssh-runner-env"' "$HOME/.bashrc"
+sync:
+  delete: true
+  exclude: [.git, target]
