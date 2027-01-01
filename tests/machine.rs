@@ -93,6 +93,30 @@ fn a_frozen_machine_is_deleted() {
     aws.assert_nothing_left();
 }
 
+/// The first contact falls between two of the regular watchdog resets, and the machine freezes
+/// before the next one. The normal countdown must apply already, not the longer startup countdown.
+#[test]
+#[ignore = "needs KVM"]
+fn a_machine_that_freezes_right_after_the_first_contact_is_deleted() {
+    let aws = FakeAws::with_vms();
+    aws.hide_addresses(true);
+    let mut c = cloudlift(&aws, &[], "echo started; sleep 1000");
+    // Resets are tried for 20s from the launch, then there is a pause until 40s.
+    c.env("CLOUDLIFT_TEST_RESET_INTERVAL", "20")
+        .env("CLOUDLIFT_TEST_COUNTDOWN", "30")
+        .env("CLOUDLIFT_TEST_STARTUP_COUNTDOWN", "90");
+    let mut child = c.spawn().unwrap();
+    aws.wait_for("the launch", 20, || !aws.live_machines().is_empty());
+    std::thread::sleep(Duration::from_secs(22));
+    aws.hide_addresses(false);
+    let _output = wait_for_output(&mut child);
+    aws.with_vm(|vm| vm.freeze());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(125), "{}", stderr(&out));
+    assert!(stderr(&out).contains("hasn't answered for 30s"), "{}", stderr(&out));
+    aws.assert_nothing_left();
+}
+
 #[test]
 #[ignore = "needs KVM"]
 fn a_short_dropout_loses_no_output() {
